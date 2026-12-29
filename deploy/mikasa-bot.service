@@ -1,0 +1,25 @@
+[Unit]
+Description=Mikasa Bot — asisten AI Telegram bertenaga Gemini
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Sesuaikan User dan path dengan lokasi project di mesinmu.
+User=nopvi
+Group=nopvi
+WorkingDirectory=/home/nopvi/projects/mikasa-bot
+ExecStart=/home/nopvi/projects/mikasa-bot/.venv/bin/python bot.py
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# SIGINT membuat bot berhenti dengan rapi (menutup koneksi DB & client Gemini).
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+# Pengerasan dasar
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
