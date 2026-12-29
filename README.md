@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **Google Gemini**. Mikasa bisa diajak ngobrol dengan ingatan konteks, membaca gambar, mendengar pesan suara, merangkum PDF, dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
@@ -9,19 +9,21 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 
 ## ✨ Fitur
 
-- **Ngobrol dengan Gemini** — balasan streaming (pesan diedit bertahap seperti sedang mengetik), konteks percakapan tersimpan di SQLite per chat, dan perintah `/reset` untuk memulai ulang.
+- **Ngobrol dengan NVIDIA + akses web** — model utama NVIDIA (vision-language) menjawab dengan streaming (pesan diedit bertahap seperti sedang mengetik), bisa memanggil tool `web_search` dan `baca_url` saat butuh informasi terkini atau tautan dari pengguna. Konteks percakapan tersimpan di SQLite per chat, dan `/reset` memulai ulang.
+- **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
 - **Multimodal** — kirim atau reply foto, pesan suara (voice note), atau dokumen PDF; Mikasa akan memahami isinya.
-- **Format rapi** — Markdown dari Gemini (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
+- **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
 - **Pesan panjang** — jawaban panjang dipecah otomatis menjadi beberapa pesan (batas 4096 karakter Telegram, termasuk emoji).
 - **`/gambar`** — buat gambar dari deskripsi, atau edit gambar dengan me-reply foto lalu `/gambar <instruksi>`.
-- **Siap grup** — hanya menjawab saat di-mention `@username` atau saat pesannya di-reply ke Mikasa. Di grup, penggantian model dan `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`).
-- **Tahan banting** — antrean & batas permintaan bersamaan, cooldown per pengguna, penanganan rate limit/error Gemini dengan pesan berbahasa Indonesia, dan pengaturan profil bot (nama "Mikasa", deskripsi, daftar perintah) otomatis saat start.
+- **Siap grup** — hanya menjawab saat di-mention `@username` atau saat pesannya di-reply ke Mikasa. Di grup, `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`).
+- **Tahan banting** — antrean & batas permintaan bersamaan, cooldown per pengguna, penanganan rate limit/error dengan pesan berbahasa Indonesia, dan pengaturan profil bot (nama "Mikasa", deskripsi, daftar perintah) otomatis saat start.
 
 ## 📋 Prasyarat
 
 - Python **3.11+** (dites di Python 3.14)
 - Token bot Telegram dari [@BotFather](https://t.me/BotFather)
-- API key Gemini dari [Google AI Studio](https://aistudio.google.com/apikey)
+- API key NVIDIA dari [build.nvidia.com](https://build.nvidia.com) (disarankan — mengaktifkan model utama dengan akses web)
+- API key Gemini dari [Google AI Studio](https://aistudio.google.com/apikey) (wajib untuk fallback otomatis dan `/gambar`)
 
 ## 🚀 Cara Menyiapkan
 
@@ -33,10 +35,10 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 
 > Saat pertama kali dijalankan, bot otomatis memanggil `setMyName("Mikasa")`, mengatur deskripsi, dan mendaftarkan daftar perintah. Kalau mau mengganti foto profil, lakukan lewat BotFather (`/setuserpic`).
 
-### 2. Ambil API key Gemini
+### 2. Ambil API key NVIDIA dan Gemini
 
-1. Buka [Google AI Studio → API Keys](https://aistudio.google.com/apikey).
-2. Klik **Create API key**, salin key-nya.
+1. Buka [build.nvidia.com](https://build.nvidia.com), masuk/daftar, lalu buat API key (`nvapi-...`).
+2. Buka [Google AI Studio → API Keys](https://aistudio.google.com/apikey), klik **Create API key**, salin key-nya.
 
 ### 3. Instalasi
 
@@ -48,15 +50,18 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env
-nano .env   # isi TELEGRAM_BOT_TOKEN dan GEMINI_API_KEY
+nano .env   # isi TELEGRAM_BOT_TOKEN, GEMINI_API_KEY, dan NVIDIA_API_KEY
 ```
 
 Minimal isi `.env`:
 
 ```env
 TELEGRAM_BOT_TOKEN=123456789:token-dari-BotFather
+NVIDIA_API_KEY=nvapi-api-key-dari-build.nvidia.com
 GEMINI_API_KEY=api-key-dari-AI-Studio
 ```
+
+Kalau `NVIDIA_API_KEY` dikosongkan, bot tetap jalan memakai Gemini saja.
 
 ### 4. Jalankan
 
@@ -95,15 +100,15 @@ journalctl --user -u mikasa-bot -f
 Folder `worker/` berisi versi TypeScript yang berjalan di **Cloudflare Workers** (paket gratis) memakai webhook Telegram:
 
 - Worker hanya memvalidasi `X-Telegram-Bot-Api-Secret-Token`, meneruskan update ke **Durable Object** milik chat tersebut, lalu langsung membalas `200` ke Telegram.
-- Tiap chat punya Durable Object SQLite sendiri (`ChatSession`) untuk riwayat, pengaturan model, cooldown, dan antrean update. Update diproses di **alarm** (satu update per alarm), jadi pekerjaan berat tidak terkena batas CPU 10 ms / subrequest Worker dan aman dari retry webhook Telegram (dedupe `update_id`).
-- Tanpa dependensi runtime: Telegram Bot API dan Gemini REST dipanggil dengan `fetch` biasa.
+- Tiap chat punya Durable Object SQLite sendiri (`ChatSession`) untuk riwayat, cooldown, dan antrean update. Update diproses di **alarm** (satu update per alarm), jadi pekerjaan berat tidak terkena batas CPU 10 ms / subrequest Worker dan aman dari retry webhook Telegram (dedupe `update_id`).
+- Tanpa dependensi runtime: Telegram Bot API, NVIDIA REST, dan Gemini REST dipanggil dengan `fetch` biasa.
 - Batas gratis Workers: 100.000 request/hari; Durable Object SQLite gratis 1 GB/objek (5 GB/akun). Cukup untuk bot pribadi.
 
 ### 1. Prasyarat
 
 - Akun Cloudflare gratis (daftar di [dash.cloudflare.com](https://dash.cloudflare.com)).
 - **Node.js 20+** dan npm (dites di Node 24).
-- Token bot dari [@BotFather](https://t.me/BotFather) dan API key Gemini.
+- Token bot dari [@BotFather](https://t.me/BotFather), API key Gemini, dan (disarankan) API key NVIDIA.
 - String acak untuk `TELEGRAM_WEBHOOK_SECRET` (hanya `A-Z a-z 0-9 _ -`, 1–256 karakter). Contoh membuatnya: `openssl rand -hex 24`.
 
 ### 2. Deploy
@@ -122,6 +127,7 @@ npx wrangler deploy
 # Simpan rahasia (jangan ditaruh di wrangler.jsonc / git).
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put NVIDIA_API_KEY
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 ```
 
@@ -154,17 +160,22 @@ Lalu buka bot di Telegram dan kirim `/start`.
 
 ### 4. Konfigurasi Worker
 
-Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `npx wrangler deploy` lagi. Rahasia (`TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `TELEGRAM_WEBHOOK_SECRET`) diatur lewat `npx wrangler secret put <NAMA>`.
+Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `npx wrangler deploy` lagi. Rahasia (`TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `TELEGRAM_WEBHOOK_SECRET`) diatur lewat `npx wrangler secret put <NAMA>`.
 
 | Variabel | Default | Keterangan |
 | --- | --- | --- |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model default untuk ngobrol. |
+| `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language) untuk ngobrol + akses web. |
+| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan (khusus teks, dipisah koma). |
+| `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA (opsional). |
+| `NVIDIA_TIMEOUT_SECONDS` | `30` | Batas waktu satu permintaan ke NVIDIA (5–600 detik). |
+| `ENABLE_WEB_SEARCH` | `true` | Izinkan model NVIDIA memakai `web_search` + `baca_url`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
 | `ENABLE_IMAGE_GENERATION` | `true` | Set `false` untuk mematikan fitur gambar. |
 | `IMAGE_ADMIN_ONLY` | `true` | Di grup, hanya admin yang boleh memakai `/gambar`. |
 | `ENABLE_GOOGLE_SEARCH` | `false` | Google Search grounding (umumnya butuh tier berbayar). |
 | `MAX_HISTORY_MESSAGES` | `20` | Jumlah pesan terakhir yang dijadikan konteks (2–200). |
-| `MAX_OUTPUT_TOKENS` | `0` | Batas token jawaban; `0` = default Gemini. |
+| `MAX_OUTPUT_TOKENS` | `0` | Batas token jawaban; `0` = default (NVIDIA 4096, Gemini default SDK). |
 | `THINKING_LEVEL` | _(tidak diset)_ | `minimal` / `low` / `medium` / `high` / `xhigh`; kosong = default model. |
 | `COOLDOWN_SECONDS` | `1.5` | Jeda minimal antar permintaan dari pengguna yang sama. |
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
@@ -214,9 +225,6 @@ Kirim pesan apa saja. Kirim foto/voice note/PDF (dengan atau tanpa caption) untu
 | `/start` | Menyapa dan memperkenalkan Mikasa |
 | `/help` | Bantuan & daftar perintah |
 | `/reset` | Menghapus riwayat percakapan di chat ini |
-| `/model` | Menampilkan model aktif & rekomendasi |
-| `/model <nama>` | Mengganti model untuk chat ini (di grup: khusus admin) |
-| `/model default` | Kembali ke model default dari `.env` |
 | `/gambar <deskripsi>` | Membuat gambar dengan AI (di grup: khusus admin secara default) |
 | Reply foto + `/gambar <instruksi>` | Mengedit foto yang di-reply |
 
@@ -231,17 +239,23 @@ Contoh:
 | Variabel | Default | Keterangan |
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | — | **Wajib.** Token bot dari @BotFather. |
-| `GEMINI_API_KEY` | — | **Wajib.** API key Gemini (fallback: `GOOGLE_API_KEY`). |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model default untuk ngobrol. |
+| `GEMINI_API_KEY` | — | **Wajib.** API key Gemini (fallback: `GOOGLE_API_KEY`); dipakai untuk fallback otomatis & `/gambar`. |
+| `NVIDIA_API_KEY` | _(kosong)_ | API key NVIDIA; isi untuk mengaktifkan model utama + akses web. |
+| `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language). |
+| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan khusus teks (dipisah koma; alias tunggal `NVIDIA_FALLBACK_MODEL`). |
+| `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA. |
+| `NVIDIA_TIMEOUT_SECONDS` | `30` | Batas waktu satu permintaan ke NVIDIA (5–600 detik). |
+| `ENABLE_WEB_SEARCH` | `true` | Izinkan model NVIDIA memakai `web_search` + `baca_url`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
 | `ENABLE_IMAGE_GENERATION` | `true` | Set `false` untuk mematikan fitur gambar. |
 | `IMAGE_ADMIN_ONLY` | `true` | Di grup, hanya admin yang boleh memakai `/gambar`. |
 | `ENABLE_GOOGLE_SEARCH` | `false` | Google Search grounding (umumnya butuh tier berbayar). |
 | `THINKING_LEVEL` | _(kosong)_ | `minimal` / `low` / `medium` / `high` / `xhigh`; kosong = default model. |
 | `MAX_HISTORY_MESSAGES` | `20` | Jumlah pesan terakhir (user + model) yang dijadikan konteks (2–200). |
-| `MAX_OUTPUT_TOKENS` | `0` | Batas token jawaban; `0` = default Gemini. |
+| `MAX_OUTPUT_TOKENS` | `0` | Batas token jawaban; `0` = default (NVIDIA 4096, Gemini default SDK). |
 | `COOLDOWN_SECONDS` | `1.5` | Jeda minimal antar permintaan dari pengguna yang sama. |
-| `MAX_CONCURRENT_REQUESTS` | `4` | Permintaan ke Gemini yang berjalan bersamaan. |
+| `MAX_CONCURRENT_REQUESTS` | `4` | Permintaan AI yang berjalan bersamaan. |
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
 | `MAX_MEDIA_MB` | `15` | Ukuran maksimal media yang diunduh (maks 20 MB, batas Bot API). |
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
@@ -257,25 +271,34 @@ SYSTEM_PROMPT=Kamu adalah Mikasa, asisten AI yang ceria, suka bercanda, dan sela
 
 ## 🧠 Model & Kuota
 
-- **`gemini-3.5-flash-lite`** (default) — cepat dan paling ramah kuota gratis (sekitar 10 permintaan/menit dan 500/hari per project; cek dashboard AI Studio-mu karena kuota bisa berubah).
-- **`gemini-3.5-flash`**, **`gemini-3.8-flash`**, **`gemini-helium`** — lebih pintar, tetapi kuota gratisnya jauh lebih kecil (contoh: 5 permintaan/menit, 20/hari).
-- **Model gambar** (`gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-nano-banana-3`) — umumnya butuh **billing aktif** di project Gemini. Kalau kuota/akses belum ada, bot akan membalas dengan pesan yang menjelaskan.
-- Ganti model per chat tanpa restart lewat `/model <nama>` (di grup hanya admin). Riwayat percakapan tidak dihapus saat ganti model.
+Urutan otomatis (tanpa perintah `/model`):
+
+1. **Model NVIDIA utama** — `nvidia/nemotron-3.5-super-vl-120b-a12b` (vision-language, bisa teks + gambar). Dengan `ENABLE_WEB_SEARCH=true`, model ini punya tool `web_search` (DuckDuckGo Lite → Bing RSS → Wikipedia API) dan `baca_url` (GitHub API, ringkasan Wikipedia, atau ekstraksi teks HTML; tautan dari pesan pengguna juga di-prefetch otomatis).
+2. **Model NVIDIA cadangan** — `nvidia/nemotron-3.5-lightning-30b-a3b` lalu `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (khusus teks, tanpa lampiran).
+3. **Gemini** — `gemini-3.5-flash-lite` sebagai fallback terakhir untuk semua jenis lampiran.
+
+Bot hanya berpindah model selama **belum ada teks jawaban** yang dikirim ke pengguna. Lampiran audio/PDF langsung ke Gemini, dan `/gambar` selalu memakai model gambar Gemini (umumnya butuh **billing aktif**; kalau belum tersedia bot menjelaskan lewat pesan). Jika `NVIDIA_API_KEY` kosong, rantai otomatis memakai Gemini saja.
+
+- API NVIDIA gratis untuk pemakaian terbatas dan tetap kena rate limit; bila model utama sedang sibuk/limit, bot pindah ke cadangan tanpa mengganggu pengguna.
+- **`gemini-3.5-flash-lite`** — cepat dan ramah kuota gratis (sekitar 10 permintaan/menit dan 500/hari per project; cek dashboard AI Studio-mu karena kuota bisa berubah).
+- `NVIDIA_FALLBACK_MODELS` dan `GEMINI_MODEL` bisa diubah lewat `.env` (Python) atau `worker/wrangler.jsonc` (Worker) tanpa mengubah kode.
 
 ## 🩺 Troubleshooting
 
 | Gejala | Penyebab & solusi |
 | --- | --- |
-| `rate limit Gemini` / 429 | Kuota model habis atau terlalu banyak permintaan. Tunggu sebentar, atau `/model gemini-3.5-flash-lite`. Cek kuota di AI Studio. |
-| `API key Gemini ditolak` | `GEMINI_API_KEY` salah/terhapus. Buat key baru di AI Studio lalu perbarui `.env`. |
-| `Model ... tidak ditemukan / tidak tersedia` | Nama model salah atau tidak tersedia untuk key/tier-mu. Coba `/model gemini-3.5-flash-lite`. |
+| `Model NVIDIA ... kena rate limit` / `API key NVIDIA ditolak` | Cek `NVIDIA_API_KEY` (Python: `.env`, Worker: `npx wrangler secret put NVIDIA_API_KEY`). Bot otomatis mencoba model cadangan lalu Gemini; lihat log untuk alasan tiap kegagalan. |
+| `Model NVIDIA ... tidak ditemukan` / `tidak tersedia` | Nama di `NVIDIA_MODEL`/`NVIDIA_FALLBACK_MODELS` salah atau tidak tersedia untuk key-mu. Perbaiki daftar model atau kosongkan `NVIDIA_API_KEY` untuk sementara. |
+| `rate limit Gemini` / 429 | Kuota model habis atau terlalu banyak permintaan. Tunggu sebentar; bot sudah mencoba NVIDIA lebih dulu. Cek kuota di AI Studio. |
+| `API key Gemini ditolak` | `GEMINI_API_KEY` salah/terhapus. Buat key baru di AI Studio lalu perbarui `.env`/secret Worker. |
+| `Model ... tidak ditemukan / tidak tersedia` | Nama model salah atau tidak tersedia untuk key/tier-mu. Sesuaikan `NVIDIA_MODEL`/`GEMINI_MODEL`. |
 | Bot diam saja di grup | Pesan tidak menyebut bot dan bukan reply ke pesan Mikasa. Mention `@username_bot` atau reply pesannya. |
 | `/gambar` gagal | Model gambar butuh billing aktif, atau kuota habis. Untuk anggota non-admin di grup, minta admin (atau set `IMAGE_ADMIN_ONLY=false`). |
 | `Conflict: terminated by other getUpdates` | Token yang sama dipakai dua instance bot. Hentikan proses/layanan lain. |
 | `File terlalu besar` | Media melebihi `MAX_MEDIA_MB` (atau > 20 MB, batas unduhan Bot API Telegram). |
 | Bot tidak menjawab sama sekali | Cek log (`journalctl -u mikasa-bot -f` untuk Python, `npx wrangler tail` untuk Worker), pastikan proses/Worker berjalan dan token benar. |
 | Worker membalas 401 saat Telegram memanggil webhook | `TELEGRAM_WEBHOOK_SECRET` di Worker berbeda dengan `secret_token` saat `setWebhook`. Samakan lalu jalankan ulang `npm run setup-webhook`. |
-| Worker tidak membalas / `getWebhookInfo` menunjukkan error | Cek `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, dan secret sudah diset (`npx wrangler secret list`), lalu lihat log `npx wrangler tail`. |
+| Worker tidak membalas / `getWebhookInfo` menunjukkan error | Cek `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY`, dan secret sudah diset (`npx wrangler secret list`), lalu lihat log `npx wrangler tail`. |
 | `Conflict: terminated by other getUpdates` | Token yang sama dipakai bot polling dan webhook sekaligus. Hentikan salah satunya (`deleteWebhook` untuk beralih ke polling). |
 
 ## 🗂️ Struktur Proyek
@@ -285,19 +308,25 @@ mikasa-bot/
 ├── bot.py                     # Titik masuk: baca konfigurasi, rakit Application, polling
 ├── mikasa/
 │   ├── config.py              # Semua konfigurasi .env + validasi
-│   ├── db.py                  # Riwayat chat & pengaturan model per chat (SQLite)
-│   ├── formatting.py          # Markdown Gemini → HTML Telegram + pemecah pesan
+│   ├── db.py                  # Riwayat chat (SQLite)
+│   ├── formatting.py          # Markdown → HTML Telegram + pemecah pesan
 │   ├── gemini.py              # Pembungkus google-genai: streaming chat, gambar, error
+│   ├── nvidia.py              # Klien NVIDIA NIM: streaming SSE + tool loop web + gambar
+│   ├── web.py                 # web_search + baca_url gratis tanpa API key
+│   ├── router.py              # Pemilih model otomatis (NVIDIA → fallback → Gemini)
 │   └── handlers.py            # Semua handler Telegram: command, teks, media, streaming
 ├── tests/                     # Unit & integration test versi Python (pytest)
 ├── worker/                    # Versi Cloudflare Workers (TypeScript)
 │   ├── src/
 │   │   ├── index.ts           # Worker fetch (/webhook, /health) + Durable Object ChatSession
 │   │   ├── handlers.ts        # Handler Telegram: command, teks, media, streaming
-│   │   ├── formatting.ts      # Markdown Gemini → HTML Telegram + pemecah pesan
+│   │   ├── formatting.ts      # Markdown → HTML Telegram + pemecah pesan
 │   │   ├── gemini.ts          # Klien Gemini REST: streaming SSE, gambar, error
+│   │   ├── nvidia.ts          # Klien NVIDIA REST: streaming SSE + tool loop web
+│   │   ├── web.ts             # web_search + baca_url gratis tanpa API key
+│   │   ├── router.ts          # Pemilih model otomatis (NVIDIA → fallback → Gemini)
 │   │   ├── telegram.ts        # Klien Telegram Bot API berbasis fetch
-│   │   ├── store.ts           # Riwayat, pengaturan, antrean, cooldown di SQLite DO
+│   │   ├── store.ts           # Riwayat, antrean, cooldown di SQLite DO
 │   │   ├── config.ts          # Konfigurasi vars/secrets + validasi
 │   │   └── types.ts / util.ts
 │   ├── test/                  # Unit & integration test (vitest)
@@ -318,7 +347,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 134 tes: formatting, konfigurasi, database, Gemini, handler
+pytest            # 169 tes: formatting, konfigurasi, database, Gemini, NVIDIA, web, router, handler
 ```
 
 Versi Cloudflare Worker:
@@ -326,12 +355,12 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (158 tes)
+npm run check     # tsc --noEmit + vitest (192 tes)
 ```
 
 Dependensi utama yang dipakai:
 
-- Versi Python: [`python-telegram-bot`](https://docs.python-telegram-bot.org/) 22.8, [`google-genai`](https://googleapis.github.io/python-genai/) 3.12.0, [`python-dotenv`](https://github.com/theskumar/python-dotenv) 1.2.5
+- Versi Python: [`python-telegram-bot`](https://docs.python-telegram-bot.org/) 22.8, [`google-genai`](https://googleapis.github.io/python-genai/) 3.12.0, [`python-dotenv`](https://github.com/theskumar/python-dotenv) 1.2.5, [`httpx`](https://www.python-httpx.org/)
 - Versi Worker: Wrangler 4 + TypeScript + Vitest (tanpa dependensi runtime)
 
 ## 🔒 Catatan Keamanan & Privasi
@@ -339,6 +368,6 @@ Dependensi utama yang dipakai:
 - Jangan pernah membagikan atau meng-commit file `.env` maupun `worker/.dev.vars` (keduanya sudah masuk `.gitignore`). Rahasia Worker disimpan terenkripsi lewat `npx wrangler secret put`.
 - Kalau token bot bocor, revoke lewat BotFather (`/revoke`) lalu ganti `TELEGRAM_BOT_TOKEN` (dan `npx wrangler secret put TELEGRAM_BOT_TOKEN` di Worker).
 - Kalau API key atau `TELEGRAM_WEBHOOK_SECRET` bocor, ganti dengan yang baru (di Worker: `npx wrangler secret put ...` lalu jalankan ulang `npm run setup-webhook`).
-- Versi Python menyimpan riwayat di `data/mikasa.db`; versi Worker menyimpannya di SQLite Durable Object per chat (di infrastruktur Cloudflare). Keduanya mengirim riwayat sebagai konteks ke Gemini. Gunakan `/reset` untuk menghapus riwayat sebuah chat.
-- Di API gratis, data yang dikirim ke Gemini dapat digunakan Google untuk meningkatkan produknya — jangan kirim data sensitif/pribadi.
+- Versi Python menyimpan riwayat di `data/mikasa.db`; versi Worker menyimpannya di SQLite Durable Object per chat (di infrastruktur Cloudflare). Keduanya mengirim riwayat sebagai konteks ke NVIDIA dan/atau Gemini. Gunakan `/reset` untuk menghapus riwayat sebuah chat.
+- Di API gratis, data yang dikirim ke NVIDIA/Gemini dapat digunakan penyedia untuk meningkatkan produknya — jangan kirim data sensitif/pribadi.
 - Versi Python memakai **polling** (tidak membuka port/domain); versi Worker hanya membuka endpoint HTTPS `/webhook` (dilindungi secret token) dan `/health` di domain `*.workers.dev`.

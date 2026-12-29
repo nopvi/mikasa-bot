@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Titik masuk Mikasa Bot — asisten AI Telegram bertenaga Gemini."""
+"""Titik masuk Mikasa Bot — asisten AI Telegram dengan akses web (NVIDIA + Gemini)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from telegram.ext import Application, ApplicationBuilder
 
 from mikasa.config import Config, ConfigError
 from mikasa.db import Database
-from mikasa.gemini import GeminiService
 from mikasa.handlers import MikasaBot
+from mikasa.router import build_provider_chain
 
 log = logging.getLogger("mikasa")
 
@@ -36,11 +36,15 @@ def main() -> int:
         return 1
 
     setup_logging(config.log_level)
-    log.info("Menjalankan Mikasa Bot (model default: %s)", config.gemini_model)
+    log.info(
+        "Menjalankan Mikasa Bot (NVIDIA: %s, fallback Gemini: %s)",
+        config.nvidia_model if config.nvidia_api_key else "nonaktif",
+        config.gemini_model,
+    )
 
     db = Database(config.db_path)
-    gemini = GeminiService(config)
-    mikasa = MikasaBot(config, db, gemini)
+    ai = build_provider_chain(config)
+    mikasa = MikasaBot(config, db, ai)
 
     app: Application = (  # type: ignore[type-arg]
         ApplicationBuilder()

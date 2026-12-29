@@ -139,19 +139,6 @@ export class ChatStore {
     this.sql.exec("DELETE FROM settings WHERE key = ?", key);
   }
 
-  getChatModel(): string | null {
-    return this.getSetting("model");
-  }
-
-  setChatModel(model: string | null): void {
-    // `null` berarti kembali ke model default dari konfigurasi.
-    if (model === null) {
-      this.deleteSetting("model");
-      return;
-    }
-    this.setSetting("model", model);
-  }
-
   // ------------------------------------------------------- antrean & dedupe
   enqueueUpdate(updateId: number, payload: string, nowSeconds: number): boolean {
     // Bersihkan catatan lama dulu supaya update_id yang sudah kedaluwarsa bisa diterima lagi.

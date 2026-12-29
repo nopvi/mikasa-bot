@@ -226,10 +226,9 @@ async def test_respond_success_saves_history_and_renders_html(config, db):
     assert api.actions and api.actions[0]["action"] == "typing"
 
 
-async def test_respond_uses_chat_model_and_existing_history(config, db):
+async def test_respond_uses_existing_history(config, db):
     api = FakeAPI()
     db.add_exchange(100, "sebelumnya", "jawaban lama")
-    db.set_chat_model(100, "gemini-3.8-flash")
     gemini = FakeGemini(chunks=["Jawaban baru"])
     bot, _ = make_bot(config, db, gemini)
     message = FakeMessage(api, text="lanjut")
@@ -237,7 +236,7 @@ async def test_respond_uses_chat_model_and_existing_history(config, db):
     await bot._respond(message, make_context(api), prompt="lanjut", history_user_text="lanjut")
 
     call = gemini.calls[0]
-    assert call["model"] == "gemini-3.8-flash"
+    assert call["model"] == config.gemini_model
     assert call["history"] == [("user", "sebelumnya"), ("model", "jawaban lama")]
     assert db.get_history(100, 10)[-2:] == [("user", "lanjut"), ("model", "Jawaban baru")]
 
@@ -372,7 +371,9 @@ async def test_cmd_start_and_help(config, db):
     msg2 = FakeMessage(api, text="/help", track=True)
     await bot.cmd_help(SimpleNamespace(effective_message=msg2), make_context(api))  # type: ignore[arg-type]
     rec = api.live_messages()[-1]
-    assert "/reset" in rec["text"] and "/model" in rec["text"] and "/gambar" in rec["text"]
+    assert "/reset" in rec["text"] and "/gambar" in rec["text"]
+    assert "/model" not in rec["text"]
+    assert "internet" in rec["text"] and "otomatis" in rec["text"]
     assert "@mikasa_bot" in rec["text"]
 
 
@@ -390,48 +391,14 @@ async def test_cmd_reset(config, db):
     assert "Belum ada riwayat" in api.live_messages()[-1]["text"]
 
 
-async def test_cmd_model_show_and_switch(config, db):
+async def test_model_command_is_unknown(config, db):
     api = FakeAPI()
     bot, _ = make_bot(config, db)
-    ctx = make_context(api)
-
-    msg = FakeMessage(api, text="/model")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=[], bot=ctx.bot))  # type: ignore[arg-type]
-    rec = api.live_messages()[-1]
-    assert rec["parse_mode"] == "HTML"
-    assert config.gemini_model in rec["text"]
-    assert "gemini-3.5-flash-lite" in rec["text"]
+    assert not hasattr(bot, "cmd_model")
 
     msg = FakeMessage(api, text="/model gemini-3.8-flash")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-3.8-flash"], bot=ctx.bot))  # type: ignore[arg-type]
-    assert db.get_chat_model(100) == "gemini-3.8-flash"
-    assert "gemini-3.8-flash" in api.live_messages()[-1]["text"]
-
-    msg = FakeMessage(api, text="/model default")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["default"], bot=ctx.bot))  # type: ignore[arg-type]
-    assert db.get_chat_model(100) is None
-    assert "default" in api.live_messages()[-1]["text"].lower()
-
-    msg = FakeMessage(api, text="/model ../etc/passwd")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["../etc/passwd"], bot=ctx.bot))  # type: ignore[arg-type]
-    assert db.get_chat_model(100) is None
-    assert "tidak valid" in api.live_messages()[-1]["text"]
-
-
-async def test_cmd_model_group_requires_admin(config, db):
-    api = FakeAPI()
-    bot, _ = make_bot(config, db)
-
-    group_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="member")
-    msg = FakeMessage(api, chat=group_chat, text="/model gemini-helium")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-helium"], bot=make_context(api).bot))  # type: ignore[arg-type]
-    assert db.get_chat_model(-500) is None
-    assert "Hanya admin" in api.live_messages()[-1]["text"]
-
-    admin_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="administrator")
-    msg = FakeMessage(api, chat=admin_chat, text="/model gemini-helium")
-    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-helium"], bot=make_context(api).bot))  # type: ignore[arg-type]
-    assert db.get_chat_model(-500) == "gemini-helium"
+    await bot.on_unknown_command(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert "Perintah tidak dikenal" in api.live_messages()[-1]["text"]
 
 
 # ----------------------------------------------------------------- gambar
@@ -815,5 +782,5 @@ def test_register_handlers(config, db):
     bot, _ = make_bot(config, db)
     app = ApplicationBuilder().token("123456:AAFakeTokenForTesting").build()
     bot.register(app)
-    assert len(app.handlers[0]) == 8
+    assert len(app.handlers[0]) == 7
     assert len(app.error_handlers) == 1

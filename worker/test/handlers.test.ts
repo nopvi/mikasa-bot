@@ -45,18 +45,17 @@ describe("respond core", () => {
     expect(telegram.actions[0]).toEqual({ chatId: 100, action: "typing" });
   });
 
-  it("uses chat model and existing history", async () => {
+  it("uses existing history", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
     const gemini = new FakeGemini({ chunks: ["Jawaban baru"] });
     const { bot } = makeBot(makeConfig(), store, gemini, telegram);
     store.addExchange("sebelumnya", "jawaban lama");
-    store.setChatModel("gemini-3.8-flash");
 
     await bot.respond(makeMessage({ text: "lanjut" }), { prompt: "lanjut", historyUserText: "lanjut" });
 
     const call = gemini.streamCalls[0];
-    expect(call.model).toBe("gemini-3.8-flash");
+    expect(call.model).toBe("gemini-3.5-flash-lite");
     expect(call.history).toEqual([
       ["user", "sebelumnya"],
       ["model", "jawaban lama"],
@@ -242,7 +241,9 @@ describe("commands", () => {
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "/help" })));
     rec = telegram.lastLive();
     expect(rec.text).toContain("/reset");
-    expect(rec.text).toContain("/model");
+    expect(rec.text).not.toContain("/model");
+    expect(rec.text).toContain("internet");
+    expect(rec.text).toContain("otomatis");
     expect(rec.text).toContain("/gambar");
     expect(rec.text).toContain("@mikasa_bot");
 
@@ -281,45 +282,17 @@ describe("commands", () => {
     expect(telegram.lastLive().text).toContain("Belum ada riwayat");
   });
 
-  it("shows and switches models", async () => {
-    const { store } = makeStore();
-    const telegram = new FakeTelegram();
-    const config = makeConfig();
-    const { bot } = makeBot(config, store, new FakeGemini(), telegram);
-
-    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model" })));
-    let rec = telegram.lastLive();
-    expect(rec.parseMode).toBe("HTML");
-    expect(rec.text).toContain(config.geminiModel);
-    expect(rec.text).toContain("gemini-3.5-flash-lite");
-
-    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model gemini-3.8-flash" })));
-    expect(store.getChatModel()).toBe("gemini-3.8-flash");
-    expect(telegram.lastLive().text).toContain("gemini-3.8-flash");
-
-    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model default" })));
-    expect(store.getChatModel()).toBeNull();
-    expect(telegram.lastLive().text.toLowerCase()).toContain("default");
-
-    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model ../etc/passwd" })));
-    expect(store.getChatModel()).toBeNull();
-    expect(telegram.lastLive().text).toContain("tidak valid");
-  });
-
-  it("requires group admin to switch models", async () => {
+  it("treats /model as an unknown command and has no model override", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
     const { bot } = makeBot(makeConfig(), store, new FakeGemini(), telegram);
-    const group = { id: -500, type: "supergroup" };
 
-    telegram.memberStatus = "member";
-    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "/model gemini-helium" })));
-    expect(store.getChatModel()).toBeNull();
-    expect(telegram.lastLive().text).toContain("Hanya admin");
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model" })));
+    expect(telegram.lastLive().text).toContain("Perintah tidak dikenal");
 
-    telegram.memberStatus = "administrator";
-    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "/model gemini-helium" })));
-    expect(store.getChatModel()).toBe("gemini-helium");
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/model gemini-3.8-flash" })));
+    expect(telegram.lastLive().text).toContain("Perintah tidak dikenal");
+    expect(store.getSetting("model")).toBeNull();
   });
 });
 
@@ -755,10 +728,10 @@ describe("helper functions and cooldown", () => {
   it("parses commands like Telegram/PTB", () => {
     expect(parseCommand("/start")).toEqual({ name: "start", target: undefined, args: "" });
     expect(parseCommand("/start@mikasa_bot")).toEqual({ name: "start", target: "mikasa_bot", args: "" });
-    expect(parseCommand("/model@Mikasa_Bot gemini-3.8-flash extra")).toEqual({
-      name: "model",
+    expect(parseCommand("/gambar@Mikasa_Bot kucing lucu extra")).toEqual({
+      name: "gambar",
       target: "Mikasa_Bot",
-      args: "gemini-3.8-flash extra",
+      args: "kucing lucu extra",
     });
     expect(parseCommand("/gambar   kucing\nlucu")).toEqual({ name: "gambar", target: undefined, args: "kucing lucu" });
     expect(parseCommand("halo")).toBeNull();

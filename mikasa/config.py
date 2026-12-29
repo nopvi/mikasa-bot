@@ -14,6 +14,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
+DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_NVIDIA_FALLBACK_MODELS = (
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+)
+DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com"
 DEFAULT_TIMEZONE = "Asia/Jakarta"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -105,6 +111,12 @@ class Config:
     gemini_api_key: str
     gemini_model: str = DEFAULT_MODEL
     image_model: str = DEFAULT_IMAGE_MODEL
+    nvidia_api_key: str = ""
+    nvidia_model: str = DEFAULT_NVIDIA_MODEL
+    nvidia_fallback_models: tuple[str, ...] = DEFAULT_NVIDIA_FALLBACK_MODELS
+    nvidia_api_base: str = DEFAULT_NVIDIA_API_BASE
+    nvidia_timeout_seconds: float = 30.0
+    enable_web_search: bool = True
     enable_image_generation: bool = True
     image_admin_only: bool = True
     enable_google_search: bool = False
@@ -156,7 +168,7 @@ class Config:
 
         max_output_tokens = _get_int(env, "MAX_OUTPUT_TOKENS", 0, minimum=0)
         if max_output_tokens and max_output_tokens < 16:
-            raise ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default Gemini.")
+            raise ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default model.")
 
         timezone = _get_str(env, "TIMEZONE", DEFAULT_TIMEZONE)
         try:
@@ -173,11 +185,29 @@ class Config:
         if not db_path.is_absolute():
             db_path = BASE_DIR / db_path
 
+        nvidia_model = _get_str(env, "NVIDIA_MODEL", DEFAULT_NVIDIA_MODEL)
+        fallback_raw = _raw(env, "NVIDIA_FALLBACK_MODELS") or _raw(env, "NVIDIA_FALLBACK_MODEL")
+        if fallback_raw:
+            fallback_candidates = [item.strip() for item in fallback_raw.split(",")]
+        else:
+            fallback_candidates = list(DEFAULT_NVIDIA_FALLBACK_MODELS)
+        nvidia_fallback_models = tuple(
+            dict.fromkeys(item for item in fallback_candidates if item and item != nvidia_model)
+        )
+
         return cls(
             telegram_bot_token=token,
             gemini_api_key=api_key,
             gemini_model=_get_str(env, "GEMINI_MODEL", DEFAULT_MODEL),
             image_model=_get_str(env, "IMAGE_MODEL", DEFAULT_IMAGE_MODEL),
+            nvidia_api_key=_raw(env, "NVIDIA_API_KEY"),
+            nvidia_model=nvidia_model,
+            nvidia_fallback_models=nvidia_fallback_models,
+            nvidia_api_base=_get_str(env, "NVIDIA_API_BASE", DEFAULT_NVIDIA_API_BASE).rstrip("/"),
+            nvidia_timeout_seconds=_get_float(
+                env, "NVIDIA_TIMEOUT_SECONDS", 30.0, minimum=5.0, maximum=600.0
+            ),
+            enable_web_search=_get_bool(env, "ENABLE_WEB_SEARCH", True),
             enable_image_generation=_get_bool(env, "ENABLE_IMAGE_GENERATION", True),
             image_admin_only=_get_bool(env, "IMAGE_ADMIN_ONLY", True),
             enable_google_search=_get_bool(env, "ENABLE_GOOGLE_SEARCH", False),

@@ -1,4 +1,4 @@
-"""Penyimpanan riwayat percakapan & pengaturan chat (SQLite)."""
+"""Penyimpanan riwayat percakapan (SQLite)."""
 
 from __future__ import annotations
 
@@ -17,11 +17,6 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, id);
-CREATE TABLE IF NOT EXISTS chat_settings (
-    chat_id INTEGER PRIMARY KEY,
-    model TEXT,
-    updated_at TEXT NOT NULL
-);
 """
 
 
@@ -104,31 +99,6 @@ class Database:
     def count_messages(self, chat_id: int) -> int:
         row = self._db().execute("SELECT COUNT(*) FROM messages WHERE chat_id = ?", (chat_id,)).fetchone()
         return int(row[0])
-
-    def get_chat_model(self, chat_id: int) -> str | None:
-        row = self._db().execute("SELECT model FROM chat_settings WHERE chat_id = ?", (chat_id,)).fetchone()
-        if row is None:
-            return None
-        model = row["model"]
-        return model or None
-
-    def set_chat_model(self, chat_id: int, model: str | None) -> None:
-        """Atur model khusus chat. `None` berarti kembali ke default dari .env."""
-        conn = self._db()
-        with conn:
-            if model is None:
-                conn.execute("DELETE FROM chat_settings WHERE chat_id = ?", (chat_id,))
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO chat_settings (chat_id, model, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(chat_id) DO UPDATE SET
-                        model = excluded.model,
-                        updated_at = excluded.updated_at
-                    """,
-                    (chat_id, model, _now()),
-                )
 
     def close(self) -> None:
         if self._conn is not None:

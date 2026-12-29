@@ -390,8 +390,7 @@ export class GeminiClient implements GeminiApi {
         );
       }
       return new GeminiRateLimitError(
-        "Mikasa lagi kebanjiran permintaan (kena rate limit Gemini). Tunggu sebentar lalu coba lagi ya. " +
-          "Kalau sering terjadi, coba model dengan kuota lebih besar seperti gemini-3.5-flash-lite lewat /model.",
+        "Mikasa lagi kebanjiran permintaan (kena rate limit Gemini). Tunggu sebentar lalu coba lagi ya.",
         detail,
       );
     }
@@ -412,8 +411,7 @@ export class GeminiClient implements GeminiApi {
         );
       }
       return new GeminiModelError(
-        `Model ${model} tidak ditemukan atau tidak tersedia untuk API key ini. ` +
-          "Coba /model untuk memilih model lain ya.",
+        `Model ${model} tidak ditemukan atau tidak tersedia untuk API key ini.`,
         detail,
       );
     }
@@ -427,7 +425,7 @@ export class GeminiClient implements GeminiApi {
         );
       }
       return new GeminiModelError(
-        `Model ${model} tidak bisa dipakai untuk API key ini. Coba model lain lewat /model ya.`,
+        `Model ${model} tidak bisa dipakai untuk API key ini.`,
         detail,
       );
     }
@@ -442,7 +440,7 @@ export class GeminiClient implements GeminiApi {
       }
       return new GeminiAuthError(
         `API key Gemini tidak punya akses ke model ${model}. ` +
-          "Periksa pengaturan API key/billing atau pilih model lain lewat /model ya.",
+          "Periksa pengaturan API key/billing di Worker ya.",
         detail,
       );
     }

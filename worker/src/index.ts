@@ -8,8 +8,8 @@
 //   CPU/subrequest Worker dan tidak membuat Telegram mengulang webhook.
 
 import { ConfigError, loadConfig, loadWebhookSecret, type RawEnv } from "./config";
-import { GeminiClient } from "./gemini";
 import { MikasaBot } from "./handlers";
+import { buildProviderChain } from "./router";
 import { ChatStore, type SqlStorageLike } from "./store";
 import { TelegramClient } from "./telegram";
 import type { TgUpdate } from "./types";
@@ -197,8 +197,8 @@ export class ChatSession {
       apiBase: config.telegramApiBase,
     });
     const identity = await this.resolveBotIdentity(config.telegramBotToken, telegram);
-    const gemini = new GeminiClient(config);
-    const bot = new MikasaBot(config, this.store, gemini, telegram, {
+    const provider = buildProviderChain(config);
+    const bot = new MikasaBot(config, this.store, provider, telegram, {
       botId: identity.id,
       botUsername: identity.username,
     });

@@ -73,28 +73,15 @@ def test_storage_is_pruned_per_chat(db):
     assert history[0] == ("user", f"u{25}")
 
 
-def test_chat_model_settings(db):
-    assert db.get_chat_model(1) is None
-    db.set_chat_model(1, "gemini-3.5-flash")
-    assert db.get_chat_model(1) == "gemini-3.5-flash"
-    db.set_chat_model(1, "gemini-3.8-flash")
-    assert db.get_chat_model(1) == "gemini-3.8-flash"
-    db.set_chat_model(1, None)
-    assert db.get_chat_model(1) is None
-    assert db.get_chat_model(2) is None
-
-
 def test_persistence_across_reopen(tmp_path):
     path = tmp_path / "persist.db"
     first = Database(path)
     first.add_exchange(10, "halo", "hai")
-    first.set_chat_model(10, "gemini-helium")
     first.close()
 
     second = Database(path)
     try:
         assert second.get_history(10, 10) == [("user", "halo"), ("model", "hai")]
-        assert second.get_chat_model(10) == "gemini-helium"
     finally:
         second.close()
 

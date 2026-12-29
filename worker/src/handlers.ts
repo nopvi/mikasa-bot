@@ -5,7 +5,7 @@
 // antarmuka TelegramApi dan GeminiApi yang bisa diganti saat pengujian.
 
 import type { BotConfig } from "./config";
-import { DEFAULT_CHUNK_LIMIT, escapeHtml, htmlToPlain, renderChunks } from "./formatting";
+import { DEFAULT_CHUNK_LIMIT, htmlToPlain, renderChunks } from "./formatting";
 import type { Attachment, GeminiApi, ImageResult } from "./gemini";
 import { GeminiError } from "./gemini";
 import type { ChatStore } from "./store";
@@ -19,17 +19,9 @@ export const DRAWING_TEXT = "🎨 Mikasa sedang menggambar...";
 export const PREVIEW_INTERVAL_MS = 1200;
 export const CAPTION_LIMIT = 1000;
 export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (50/request) untuk potongan akhir
-export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
 
 // ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 const ANONYMOUS_ADMIN_ID = 1087968824;
-
-export const MODEL_SUGGESTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["gemini-3.5-flash-lite", "cepat & ramah kuota gratis (disarankan)"],
-  ["gemini-3.5-flash", "lebih pintar, kuota gratis lebih terbatas"],
-  ["gemini-3.8-flash", "pintar & stabil, kuota gratis kecil"],
-  ["gemini-helium", "model terbaru, kuota gratis sangat terbatas"],
-];
 
 // Seperti parser command Telegram/PTB: command berhenti di karakter non-command,
 // argumen diambil dari token setelah token pertama (dipisah spasi apa pun).
@@ -84,12 +76,6 @@ function topicThreadId(message: TgMessage): number | undefined {
   return message.is_topic_message && typeof message.message_thread_id === "number"
     ? message.message_thread_id
     : undefined;
-}
-
-function firstToken(args: string): string {
-  const trimmed = args.trim();
-  if (!trimmed) return "";
-  return trimmed.split(/\s+/)[0];
 }
 
 export function isParseErrorDescription(description: string): boolean {
@@ -159,9 +145,6 @@ export class MikasaBot {
               return;
             case "reset":
               await this.cmdReset(message);
-              return;
-            case "model":
-              await this.cmdModel(message, firstToken(command.args));
               return;
             case "gambar":
               await this.cmdGambar(message);
@@ -400,7 +383,7 @@ export class MikasaBot {
   // ------------------------------------------------------------- alur jawab
   async respond(message: TgMessage, options: RespondOptions): Promise<void> {
     const chatId = message.chat.id;
-    const model = this.store.getChatModel() || this.config.geminiModel;
+    const model = this.config.geminiModel;
     const history = this.store.getHistory(this.config.maxHistoryMessages);
     const threadId = topicThreadId(message);
 
@@ -469,7 +452,7 @@ export class MikasaBot {
       if (err instanceof GeminiError) {
         error = err;
       } else {
-        console.error(`[mikasa] Kesalahan tak terduga saat streaming jawaban Gemini: ${String(err)}`);
+        console.error(`[mikasa] Kesalahan tak terduga saat streaming jawaban: ${String(err)}`);
         error = new GeminiError(
           "Terjadi kendala tak terduga saat membuat jawaban. Coba lagi ya.",
           String(err),
@@ -480,7 +463,7 @@ export class MikasaBot {
     let finalText = text.trim();
 
     if (error) {
-      console.warn(`[mikasa] Gagal mendapatkan jawaban Gemini: ${error.detail || error.userMessage}`);
+      console.warn(`[mikasa] Gagal mendapatkan jawaban AI: ${error.detail || error.userMessage}`);
       if (!finalText) {
         await this.replaceSingle(message, sent[0], "⚠️ " + error.userMessage);
         return;
@@ -508,9 +491,10 @@ export class MikasaBot {
   // -------------------------------------------------------------- commands
   async cmdStart(message: TgMessage): Promise<void> {
     const text =
-      "Halo! 👋 Aku <b>Mikasa</b>, asisten AI bertenaga Gemini.\n\n" +
-      "Kirim pertanyaan apa saja dan aku akan menjawab — aku juga bisa membaca gambar, " +
-      "pesan suara, dan dokumen PDF.\n\n" +
+      "Halo! 👋 Aku <b>Mikasa</b>, asisten AI di Telegram.\n\n" +
+      "Kirim pertanyaan apa saja dan aku akan menjawab — aku bisa mencari di internet, " +
+      "membaca tautan, serta memahami gambar, pesan suara, dan dokumen PDF.\n\n" +
+      "Model AI dipilih otomatis supaya jawaban tetap jalan.\n\n" +
       "Ketik /help untuk melihat semua yang bisa aku lakukan.";
     await this.sendReply(message, text, { html: true });
   }
@@ -520,13 +504,14 @@ export class MikasaBot {
     const lines = [
       "<b>Yang bisa Mikasa lakukan</b>",
       "• Ngobrol dan menjawab pertanyaan (ingat konteks percakapan)",
+      "• Mencari informasi terbaru di internet dan membaca isi tautan saat diperlukan",
       "• Memahami foto, pesan suara, dan dokumen PDF — kirim langsung atau reply pesannya",
+      "• Model AI dipilih otomatis, tidak perlu diatur manual",
       "",
       "<b>Perintah</b>",
       "/start — sapa Mikasa",
       "/help — tampilkan bantuan ini",
       "/reset — hapus riwayat percakapan di chat ini",
-      "/model — lihat model aktif; /model &lt;nama&gt; untuk mengganti (admin di grup)",
     ];
     if (this.config.enableImageGeneration) {
       lines.push(
@@ -549,53 +534,6 @@ export class MikasaBot {
     } else {
       await this.sendReply(message, "Belum ada riwayat percakapan di chat ini.");
     }
-  }
-
-  async cmdModel(message: TgMessage, requestedArg: string): Promise<void> {
-    const defaultModel = this.config.geminiModel;
-    const current = this.store.getChatModel() || defaultModel;
-    const requested = requestedArg.trim();
-
-    if (!requested) {
-      const suggestions = MODEL_SUGGESTIONS.map(
-        ([name, desc]) => `• <code>${escapeHtml(name)}</code> — ${escapeHtml(desc)}`,
-      ).join("\n");
-      const text =
-        `🤖 Model aktif di chat ini: <code>${escapeHtml(current)}</code>\n` +
-        `Default bot: <code>${escapeHtml(defaultModel)}</code>\n\n` +
-        `<b>Rekomendasi:</b>\n${suggestions}\n\n` +
-        "Ganti model: <code>/model &lt;nama-model&gt;</code>\n" +
-        "Kembali ke default: <code>/model default</code>";
-      await this.sendReply(message, text, { html: true });
-      return;
-    }
-
-    if (!(await this.isChatAdmin(message))) {
-      await this.sendReply(message, "Hanya admin grup yang bisa mengganti model di sini.");
-      return;
-    }
-
-    if (["default", "reset", "env"].includes(requested.toLowerCase())) {
-      this.store.setChatModel(null);
-      await this.sendReply(
-        message,
-        `Model untuk chat ini dikembalikan ke default: ${defaultModel}`,
-      );
-      return;
-    }
-
-    if (!MODEL_ID_RE.test(requested)) {
-      await this.sendReply(message, "Nama model tidak valid. Contoh: /model gemini-3.5-flash-lite");
-      return;
-    }
-
-    this.store.setChatModel(requested);
-    await this.sendReply(
-      message,
-      `Model untuk chat ini diganti ke: ${requested}\n` +
-        "Riwayat percakapan tetap tersimpan. Kalau modelnya tidak tersedia untuk API key ini, " +
-        "Gemini akan memberi tahu saat kamu mengirim pesan.",
-    );
   }
 
   // ----------------------------------------------------------------- gambar

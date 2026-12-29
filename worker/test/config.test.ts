@@ -4,6 +4,8 @@ import {
   ConfigError,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_MODEL,
+  DEFAULT_NVIDIA_FALLBACK_MODELS,
+  DEFAULT_NVIDIA_MODEL,
   DEFAULT_SYSTEM_PROMPT,
   DEFAULT_TIMEZONE,
   loadConfig,
@@ -18,6 +20,11 @@ describe("loadConfig", () => {
     expect(config.geminiApiKey).toBe("fake-gemini-key");
     expect(config.geminiModel).toBe(DEFAULT_MODEL);
     expect(config.imageModel).toBe(DEFAULT_IMAGE_MODEL);
+    expect(config.nvidiaApiKey).toBe("");
+    expect(config.nvidiaModel).toBe(DEFAULT_NVIDIA_MODEL);
+    expect(config.nvidiaFallbackModels).toEqual(DEFAULT_NVIDIA_FALLBACK_MODELS);
+    expect(config.nvidiaTimeoutSeconds).toBe(30);
+    expect(config.enableWebSearch).toBe(true);
     expect(config.enableImageGeneration).toBe(true);
     expect(config.imageAdminOnly).toBe(true);
     expect(config.enableGoogleSearch).toBe(false);
@@ -64,6 +71,11 @@ describe("loadConfig", () => {
       baseEnv({
         GEMINI_MODEL: "gemini-3.8-flash",
         IMAGE_MODEL: "gemini-3-pro-image",
+        NVIDIA_API_KEY: "nvapi-test",
+        NVIDIA_MODEL: "nvidia/model-utama",
+        NVIDIA_FALLBACK_MODELS: "nvidia/model-a, nvidia/model-b,nvidia/model-utama",
+        NVIDIA_TIMEOUT_SECONDS: "20",
+        ENABLE_WEB_SEARCH: "false",
         ENABLE_IMAGE_GENERATION: "false",
         IMAGE_ADMIN_ONLY: "false",
         ENABLE_GOOGLE_SEARCH: "1",
@@ -81,6 +93,11 @@ describe("loadConfig", () => {
     );
     expect(config.geminiModel).toBe("gemini-3.8-flash");
     expect(config.imageModel).toBe("gemini-3-pro-image");
+    expect(config.nvidiaApiKey).toBe("nvapi-test");
+    expect(config.nvidiaModel).toBe("nvidia/model-utama");
+    expect(config.nvidiaFallbackModels).toEqual(["nvidia/model-a", "nvidia/model-b"]);
+    expect(config.nvidiaTimeoutSeconds).toBe(20);
+    expect(config.enableWebSearch).toBe(false);
     expect(config.enableImageGeneration).toBe(false);
     expect(config.imageAdminOnly).toBe(false);
     expect(config.enableGoogleSearch).toBe(true);
@@ -107,6 +124,8 @@ describe("loadConfig", () => {
     ["TIMEZONE", "Mars/Olympus", "TIMEZONE"],
     ["MAX_MEDIA_MB", "21", "maksimal 20"],
     ["COOLDOWN_SECONDS", "abc", "angka"],
+    ["NVIDIA_TIMEOUT_SECONDS", "1", "minimal 5"],
+    ["ENABLE_WEB_SEARCH", "mungkin", "true/false"],
   ])("rejects invalid %s=%s", (key, value, fragment) => {
     try {
       loadConfig(baseEnv({ [key]: value }));

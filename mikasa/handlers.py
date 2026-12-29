@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import html
 import logging
 import re
 import time
@@ -25,6 +24,7 @@ from .config import Config
 from .db import Database
 from .formatting import DEFAULT_CHUNK_LIMIT, html_to_plain, render_chunks
 from .gemini import Attachment, GeminiError, GeminiService
+from .router import ModelRouter
 
 log = logging.getLogger(__name__)
 
@@ -32,17 +32,9 @@ THINKING_TEXT = "⏳ Mikasa sedang berpikir..."
 DRAWING_TEXT = "🎨 Mikasa sedang menggambar..."
 PREVIEW_INTERVAL_SECONDS = 1.2
 CAPTION_LIMIT = 1000
-MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 
 # ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 _ANONYMOUS_ADMIN_ID = 1087968824
-
-MODEL_SUGGESTIONS: tuple[tuple[str, str], ...] = (
-    ("gemini-3.5-flash-lite", "cepat & ramah kuota gratis (disarankan)"),
-    ("gemini-3.5-flash", "lebih pintar, kuota gratis lebih terbatas"),
-    ("gemini-3.8-flash", "pintar & stabil, kuota gratis kecil"),
-    ("gemini-helium", "model terbaru, kuota gratis sangat terbatas"),
-)
 
 
 class UserError(Exception):
@@ -57,7 +49,7 @@ class _IncomingMedia:
 
 
 class MikasaBot:
-    def __init__(self, config: Config, db: Database, gemini: GeminiService):
+    def __init__(self, config: Config, db: Database, gemini: GeminiService | ModelRouter):
         self.config = config
         self.db = db
         self.gemini = gemini
@@ -72,7 +64,6 @@ class MikasaBot:
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler(["help", "bantuan"], self.cmd_help))
         app.add_handler(CommandHandler("reset", self.cmd_reset))
-        app.add_handler(CommandHandler("model", self.cmd_model))
         app.add_handler(CommandHandler("gambar", self.cmd_gambar))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
         media_filter = filters.PHOTO | filters.VOICE | filters.Document.IMAGE | filters.Document.PDF
@@ -96,20 +87,22 @@ class MikasaBot:
             BotCommand("start", "Mulai dan kenalan dengan Mikasa"),
             BotCommand("help", "Bantuan & daftar perintah"),
             BotCommand("reset", "Hapus riwayat percakapan di chat ini"),
-            BotCommand("model", "Lihat atau ganti model Gemini"),
             BotCommand("gambar", "Buat gambar dari deskripsi"),
         ]
         steps = (
             ("nama", app.bot.set_my_name("Mikasa")),
             (
                 "short description",
-                app.bot.set_my_short_description("Asisten AI bertenaga Gemini — tanya apa saja, kirim foto atau suara."),
+                app.bot.set_my_short_description(
+                    "Asisten AI — tanya apa saja, cari info di internet, kirim foto atau suara."
+                ),
             ),
             (
                 "description",
                 app.bot.set_my_description(
-                    "Halo! Aku Mikasa, asisten AI bertenaga Gemini. "
+                    "Halo! Aku Mikasa, asisten AI di Telegram. "
                     "Kirim pertanyaan, foto, pesan suara, atau dokumen PDF dan aku akan bantu jawab. "
+                    "Aku juga bisa mencari informasi di internet. "
                     "Ketik /help untuk melihat semua perintah."
                 ),
             ),
@@ -315,7 +308,6 @@ class MikasaBot:
         attachments: list[Attachment] | None = None,
     ) -> None:
         chat_id = message.chat_id
-        model = self.db.get_chat_model(chat_id) or self.config.gemini_model
         history = self.db.get_history(chat_id, self.config.max_history_messages)
         lock = self._lock_for(chat_id)
 
@@ -353,7 +345,10 @@ class MikasaBot:
             error: GeminiError | None = None
             try:
                 async for delta in self.gemini.stream_reply(
-                    model=model, history=history, prompt=prompt, attachments=attachments
+                    model=self.config.gemini_model,
+                    history=history,
+                    prompt=prompt,
+                    attachments=attachments,
                 ):
                     text += delta
                     await refresh_preview()
@@ -362,13 +357,13 @@ class MikasaBot:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # jaring pengaman terakhir
-                log.exception("Kesalahan tak terduga saat streaming jawaban Gemini")
+                log.exception("Kesalahan tak terduga saat streaming jawaban AI")
                 error = GeminiError("Terjadi kendala tak terduga saat membuat jawaban. Coba lagi ya.", detail=repr(exc))
 
             final_text = text.strip()
 
             if error is not None:
-                log.warning("Gagal mendapatkan jawaban Gemini: %s", error.detail or error.user_message)
+                log.warning("Gagal mendapatkan jawaban AI: %s", error.detail or error.user_message)
                 if not final_text:
                     await self._replace_single(status, "⚠️ " + error.user_message)
                     return
@@ -392,9 +387,10 @@ class MikasaBot:
         if message is None:
             return
         text = (
-            "Halo! 👋 Aku <b>Mikasa</b>, asisten AI bertenaga Gemini.\n\n"
-            "Kirim pertanyaan apa saja dan aku akan menjawab — aku juga bisa membaca gambar, "
-            "pesan suara, dan dokumen PDF.\n\n"
+            "Halo! 👋 Aku <b>Mikasa</b>, asisten AI di Telegram.\n\n"
+            "Kirim pertanyaan apa saja dan aku akan menjawab — aku bisa mencari di internet, "
+            "membaca tautan, serta memahami gambar, pesan suara, dan dokumen PDF.\n\n"
+            "Model AI dipilih otomatis supaya jawaban tetap jalan.\n\n"
             "Ketik /help untuk melihat semua yang bisa aku lakukan."
         )
         await message.reply_text(text, parse_mode=ParseMode.HTML, do_quote=True)
@@ -407,13 +403,14 @@ class MikasaBot:
         lines = [
             "<b>Yang bisa Mikasa lakukan</b>",
             "• Ngobrol dan menjawab pertanyaan (ingat konteks percakapan)",
+            "• Mencari informasi terbaru di internet dan membaca isi tautan saat diperlukan",
             "• Memahami foto, pesan suara, dan dokumen PDF — kirim langsung atau reply pesannya",
+            "• Model AI dipilih otomatis, tidak perlu diatur manual",
             "",
             "<b>Perintah</b>",
             "/start — sapa Mikasa",
             "/help — tampilkan bantuan ini",
             "/reset — hapus riwayat percakapan di chat ini",
-            "/model — lihat model aktif; /model &lt;nama&gt; untuk mengganti (admin di grup)",
         ]
         if self.config.enable_image_generation:
             lines.append("/gambar &lt;deskripsi&gt; — buat gambar; reply foto + /gambar &lt;instruksi&gt; untuk mengeditnya")
@@ -438,51 +435,6 @@ class MikasaBot:
             )
         else:
             await message.reply_text("Belum ada riwayat percakapan di chat ini.", do_quote=True)
-
-    async def cmd_model(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        message = update.effective_message
-        if message is None:
-            return
-        chat_id = message.chat_id
-        default_model = self.config.gemini_model
-        current = self.db.get_chat_model(chat_id) or default_model
-        args = context.args or []
-
-        if not args:
-            suggestions = "\n".join(
-                f"• <code>{html.escape(name, quote=False)}</code> — {desc}" for name, desc in MODEL_SUGGESTIONS
-            )
-            text = (
-                f"🤖 Model aktif di chat ini: <code>{html.escape(current, quote=False)}</code>\n"
-                f"Default bot: <code>{html.escape(default_model, quote=False)}</code>\n\n"
-                f"<b>Rekomendasi:</b>\n{suggestions}\n\n"
-                "Ganti model: <code>/model &lt;nama-model&gt;</code>\n"
-                "Kembali ke default: <code>/model default</code>"
-            )
-            await message.reply_text(text, parse_mode=ParseMode.HTML, do_quote=True)
-            return
-
-        if not await self._is_chat_admin(message):
-            await message.reply_text("Hanya admin grup yang bisa mengganti model di sini.", do_quote=True)
-            return
-
-        requested = args[0].strip()
-        if requested.lower() in ("default", "reset", "env"):
-            self.db.set_chat_model(chat_id, None)
-            await message.reply_text(f"Model untuk chat ini dikembalikan ke default: {default_model}", do_quote=True)
-            return
-
-        if not MODEL_ID_RE.match(requested):
-            await message.reply_text("Nama model tidak valid. Contoh: /model gemini-3.5-flash-lite", do_quote=True)
-            return
-
-        self.db.set_chat_model(chat_id, requested)
-        await message.reply_text(
-            f"Model untuk chat ini diganti ke: {requested}\n"
-            "Riwayat percakapan tetap tersimpan. Kalau modelnya tidak tersedia untuk API key ini, "
-            "Gemini akan memberi tahu saat kamu mengirim pesan.",
-            do_quote=True,
-        )
 
     # ------------------------------------------------------------------ gambar
     async def cmd_gambar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

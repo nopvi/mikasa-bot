@@ -8,6 +8,8 @@ from mikasa.config import (
     BASE_DIR,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_MODEL,
+    DEFAULT_NVIDIA_FALLBACK_MODELS,
+    DEFAULT_NVIDIA_MODEL,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_TIMEZONE,
     Config,
@@ -30,6 +32,12 @@ def test_minimal_config_defaults():
     assert config.gemini_api_key == "fake-gemini-key"
     assert config.gemini_model == DEFAULT_MODEL
     assert config.image_model == DEFAULT_IMAGE_MODEL
+    assert config.nvidia_api_key == ""
+    assert config.nvidia_model == DEFAULT_NVIDIA_MODEL
+    assert config.nvidia_fallback_models == DEFAULT_NVIDIA_FALLBACK_MODELS
+    assert config.nvidia_api_base == "https://integrate.api.nvidia.com"
+    assert config.nvidia_timeout_seconds == 30.0
+    assert config.enable_web_search is True
     assert config.enable_image_generation is True
     assert config.image_admin_only is True
     assert config.enable_google_search is False
@@ -74,6 +82,11 @@ def test_custom_values_parsed():
         base_env(
             GEMINI_MODEL="gemini-3.8-flash",
             IMAGE_MODEL="gemini-3-pro-image",
+            NVIDIA_API_KEY="nvapi-test",
+            NVIDIA_MODEL="nvidia/model-utama",
+            NVIDIA_FALLBACK_MODELS="nvidia/model-a, nvidia/model-b,nvidia/model-utama",
+            NVIDIA_TIMEOUT_SECONDS="20",
+            ENABLE_WEB_SEARCH="false",
             ENABLE_IMAGE_GENERATION="false",
             IMAGE_ADMIN_ONLY="false",
             ENABLE_GOOGLE_SEARCH="1",
@@ -92,6 +105,11 @@ def test_custom_values_parsed():
     )
     assert config.gemini_model == "gemini-3.8-flash"
     assert config.image_model == "gemini-3-pro-image"
+    assert config.nvidia_api_key == "nvapi-test"
+    assert config.nvidia_model == "nvidia/model-utama"
+    assert config.nvidia_fallback_models == ("nvidia/model-a", "nvidia/model-b")
+    assert config.nvidia_timeout_seconds == 20.0
+    assert config.enable_web_search is False
     assert config.enable_image_generation is False
     assert config.image_admin_only is False
     assert config.enable_google_search is True
@@ -128,12 +146,19 @@ def test_relative_db_path_resolved_against_base_dir():
         ("MAX_MEDIA_MB", "21", "maksimal 20"),
         ("COOLDOWN_SECONDS", "abc", "angka"),
         ("MAX_CONCURRENT_REQUESTS", "0", "minimal 1"),
+        ("NVIDIA_TIMEOUT_SECONDS", "1", "minimal 5"),
+        ("ENABLE_WEB_SEARCH", "mungkin", "true/false"),
     ],
 )
 def test_invalid_values_raise_config_error(key, value, fragment):
     with pytest.raises(ConfigError) as excinfo:
         Config.from_env(base_env(**{key: value}))
     assert fragment in str(excinfo.value)
+
+
+def test_singular_nvidia_fallback_model_is_supported():
+    config = Config.from_env(base_env(NVIDIA_FALLBACK_MODEL="nvidia/cadangan"))
+    assert config.nvidia_fallback_models == ("nvidia/cadangan",)
 
 
 def test_zero_max_output_tokens_means_none():

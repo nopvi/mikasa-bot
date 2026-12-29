@@ -71,14 +71,15 @@ const profileSteps = [
   ["setMyName", { name: "Mikasa" }],
   [
     "setMyShortDescription",
-    { short_description: "Asisten AI bertenaga Gemini — tanya apa saja, kirim foto atau suara." },
+    { short_description: "Asisten AI dengan akses web — tanya apa saja, kirim foto atau suara." },
   ],
   [
     "setMyDescription",
     {
       description:
-        "Halo! Aku Mikasa, asisten AI bertenaga Gemini. " +
-        "Kirim pertanyaan, foto, pesan suara, atau dokumen PDF dan aku akan bantu jawab. " +
+        "Halo! Aku Mikasa, asisten AI di Telegram. " +
+        "Kirim pertanyaan, tautan, foto, pesan suara, atau dokumen PDF dan aku akan bantu jawab; " +
+        "model AI dipilih otomatis dan bisa mencari informasi di internet. " +
         "Ketik /help untuk melihat semua perintah.",
     },
   ],
@@ -89,7 +90,6 @@ const profileSteps = [
         { command: "start", description: "Mulai dan kenalan dengan Mikasa" },
         { command: "help", description: "Bantuan & daftar perintah" },
         { command: "reset", description: "Hapus riwayat percakapan di chat ini" },
-        { command: "model", description: "Lihat atau ganti model Gemini" },
         { command: "gambar", description: "Buat gambar dari deskripsi" },
       ],
     },

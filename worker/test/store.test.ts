@@ -76,27 +76,27 @@ describe("ChatStore history", () => {
     const sql = new SqliteStorage();
     const first = new ChatStore(sql);
     first.addExchange("halo", "hai");
-    first.setChatModel("gemini-helium");
+    first.setSetting("contoh", "nilai");
     const second = new ChatStore(sql);
     expect(second.getHistory(10)).toEqual([
       ["user", "halo"],
       ["model", "hai"],
     ]);
-    expect(second.getChatModel()).toBe("gemini-helium");
+    expect(second.getSetting("contoh")).toBe("nilai");
     sql.close();
   });
 });
 
 describe("ChatStore settings", () => {
-  it("stores and clears chat model", () => {
+  it("stores, overwrites, and deletes settings", () => {
     const { store } = makeStore();
-    expect(store.getChatModel()).toBeNull();
-    store.setChatModel("gemini-3.5-flash");
-    expect(store.getChatModel()).toBe("gemini-3.5-flash");
-    store.setChatModel("gemini-3.8-flash");
-    expect(store.getChatModel()).toBe("gemini-3.8-flash");
-    store.setChatModel(null);
-    expect(store.getChatModel()).toBeNull();
+    expect(store.getSetting("contoh")).toBeNull();
+    store.setSetting("contoh", "satu");
+    expect(store.getSetting("contoh")).toBe("satu");
+    store.setSetting("contoh", "dua");
+    expect(store.getSetting("contoh")).toBe("dua");
+    store.deleteSetting("contoh");
+    expect(store.getSetting("contoh")).toBeNull();
   });
 });
 

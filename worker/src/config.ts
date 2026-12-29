@@ -5,6 +5,12 @@ export const DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image";
 export const DEFAULT_TIMEZONE = "Asia/Jakarta";
 export const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
 export const DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
+export const DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+export const DEFAULT_NVIDIA_FALLBACK_MODELS = [
+  "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+];
+export const DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com";
 
 export const DEFAULT_SYSTEM_PROMPT =
   "Kamu adalah Mikasa, asisten AI di Telegram dengan gaya bicara Mikasa Ackerman dari Attack on Titan: " +
@@ -33,6 +39,12 @@ export interface BotConfig {
   geminiApiKey: string;
   geminiModel: string;
   imageModel: string;
+  nvidiaApiKey: string;
+  nvidiaModel: string;
+  nvidiaFallbackModels: string[];
+  nvidiaApiBase: string;
+  nvidiaTimeoutSeconds: number;
+  enableWebSearch: boolean;
   enableImageGeneration: boolean;
   imageAdminOnly: boolean;
   enableGoogleSearch: boolean;
@@ -157,7 +169,7 @@ export function loadConfig(env: RawEnv): BotConfig {
 
   const maxOutputTokens = getInt(env, "MAX_OUTPUT_TOKENS", 0, { minimum: 0 });
   if (maxOutputTokens && maxOutputTokens < 16) {
-    throw new ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default Gemini.");
+    throw new ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default model.");
   }
 
   const timezone = getStr(env, "TIMEZONE", DEFAULT_TIMEZONE);
@@ -165,11 +177,28 @@ export function loadConfig(env: RawEnv): BotConfig {
     throw new ConfigError(`TIMEZONE ${JSON.stringify(timezone)} tidak dikenal. Contoh yang benar: Asia/Jakarta.`);
   }
 
+  const nvidiaModel = getStr(env, "NVIDIA_MODEL", DEFAULT_NVIDIA_MODEL);
+  const fallbackRaw =
+    raw(env, "NVIDIA_FALLBACK_MODELS") || raw(env, "NVIDIA_FALLBACK_MODEL");
+  const nvidiaFallbackModels = (
+    fallbackRaw
+      ? fallbackRaw.split(",")
+      : DEFAULT_NVIDIA_FALLBACK_MODELS
+  )
+    .map((item) => item.trim())
+    .filter((item) => item && item !== nvidiaModel);
+
   return {
     telegramBotToken: token,
     geminiApiKey: apiKey,
     geminiModel: getStr(env, "GEMINI_MODEL", DEFAULT_MODEL),
     imageModel: getStr(env, "IMAGE_MODEL", DEFAULT_IMAGE_MODEL),
+    nvidiaApiKey: raw(env, "NVIDIA_API_KEY"),
+    nvidiaModel,
+    nvidiaFallbackModels: [...new Set(nvidiaFallbackModels)],
+    nvidiaApiBase: getStr(env, "NVIDIA_API_BASE", DEFAULT_NVIDIA_API_BASE).replace(/\/+$/, ""),
+    nvidiaTimeoutSeconds: getFloat(env, "NVIDIA_TIMEOUT_SECONDS", 30, { minimum: 5, maximum: 600 }),
+    enableWebSearch: getBool(env, "ENABLE_WEB_SEARCH", true),
     enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
     imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),
     enableGoogleSearch: getBool(env, "ENABLE_GOOGLE_SEARCH", false),
