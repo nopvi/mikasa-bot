@@ -1,0 +1,819 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from telegram import Update
+from telegram.error import BadRequest
+from telegram.ext import ApplicationBuilder
+
+from mikasa import handlers as handlers_module
+from mikasa.config import Config
+from mikasa.db import Database
+from mikasa.formatting import markdown_to_html, render_chunks
+from mikasa.gemini import (
+    Attachment,
+    GeminiError,
+    GeminiImageError,
+    GeminiRateLimitError,
+    ImageResult,
+)
+from mikasa.handlers import THINKING_TEXT, MikasaBot, UserError
+
+
+# ------------------------------------------------------------------ fakes
+class FakeAPI:
+    def __init__(self) -> None:
+        self.next_id = 1
+        self.store: dict[int, dict[str, Any]] = {}
+        self.actions: list[dict[str, Any]] = []
+        self.photos: list[dict[str, Any]] = []
+        self.fail_edit_parse_error = False
+        self.edit_forbidden = False
+
+    def alloc_id(self) -> int:
+        value = self.next_id
+        self.next_id += 1
+        return value
+
+    def live_messages(self) -> list[dict[str, Any]]:
+        return [rec for rec in self.store.values() if not rec["deleted"]]
+
+
+class FakeChat:
+    def __init__(self, chat_id: int = 100, chat_type: str = "private", member_status: str = "member") -> None:
+        self.id = chat_id
+        self.type = chat_type
+        self.member_status = member_status
+
+    async def get_member(self, user_id: int) -> SimpleNamespace:
+        return SimpleNamespace(status=self.member_status)
+
+
+class FakeBot:
+    def __init__(self, api: FakeAPI) -> None:
+        self.api = api
+        self.files: dict[str, bytes] = {}
+
+    async def send_chat_action(self, **kwargs: Any) -> bool:
+        self.api.actions.append(kwargs)
+        return True
+
+    async def get_file(self, file_id: str) -> SimpleNamespace:
+        data = self.files.get(file_id, b"FILEDATA")
+
+        async def download_as_bytearray() -> bytearray:
+            return bytearray(data)
+
+        return SimpleNamespace(file_size=len(data), download_as_bytearray=download_as_bytearray)
+
+
+class FakeMessage:
+    def __init__(
+        self,
+        api: FakeAPI,
+        *,
+        chat: FakeChat | None = None,
+        user_id: int = 7,
+        text: str = "",
+        is_bot: bool = False,
+        track: bool = False,
+    ) -> None:
+        self.api = api
+        self.message_id = api.alloc_id()
+        self.chat = chat or FakeChat()
+        self.chat_id = self.chat.id
+        self.from_user = SimpleNamespace(id=user_id, is_bot=is_bot)
+        self.text: str | None = text
+        self.caption: str | None = None
+        self.photo: Any = None
+        self.voice: Any = None
+        self.document: Any = None
+        self.reply_to_message: Any = None
+        self.sender_chat: Any = None
+        self.entities: Any = None
+        self.caption_entities: Any = None
+        if track:
+            api.store[self.message_id] = {
+                "text": text,
+                "parse_mode": None,
+                "deleted": False,
+                "chat_id": self.chat_id,
+                "edits": 0,
+                "replies_to": None,
+            }
+
+    async def reply_text(self, text: str, parse_mode: str | None = None, do_quote: bool | None = None, **kwargs: Any) -> FakeMessage:
+        new_id = self.api.alloc_id()
+        self.api.store[new_id] = {
+            "text": text,
+            "parse_mode": parse_mode,
+            "deleted": False,
+            "chat_id": self.chat_id,
+            "edits": 0,
+            "replies_to": self.message_id,
+        }
+        return FakeMessage(self.api, chat=self.chat, user_id=999, text=text, is_bot=True, track=False).with_id(new_id)
+
+    def with_id(self, message_id: int) -> FakeMessage:
+        self.message_id = message_id
+        return self
+
+    async def edit_text(self, text: str, parse_mode: str | None = None, **kwargs: Any) -> bool:
+        rec = self.api.store[self.message_id]
+        if self.api.edit_forbidden:
+            raise BadRequest("Message can't be edited")
+        if self.api.fail_edit_parse_error and parse_mode is not None:
+            self.api.fail_edit_parse_error = False
+            raise BadRequest("Can't parse entities: Unsupported start tag")
+        if rec["text"] == text and rec["parse_mode"] == parse_mode:
+            raise BadRequest("Message is not modified: specified new message content and reply markup are exactly the same")
+        rec["text"] = text
+        rec["parse_mode"] = parse_mode
+        rec["edits"] += 1
+        return True
+
+    async def delete(self) -> bool:
+        self.api.store[self.message_id]["deleted"] = True
+        return True
+
+    async def reply_photo(self, photo: Any = None, caption: str | None = None, do_quote: bool | None = None, **kwargs: Any) -> FakeMessage:
+        self.api.photos.append({"photo": photo, "caption": caption, "reply_to": self.message_id})
+        return await self.reply_text(f"[foto] {caption}", do_quote=do_quote)
+
+
+class FakeGemini:
+    def __init__(
+        self,
+        *,
+        chunks: list[str] | None = None,
+        error: Exception | None = None,
+        image_result: ImageResult | None = None,
+        image_error: Exception | None = None,
+    ) -> None:
+        self.chunks = list(chunks or [])
+        self.error = error
+        self.image_result = image_result
+        self.image_error = image_error
+        self.calls: list[dict[str, Any]] = []
+
+    async def stream_reply(self, *, model, history, prompt, attachments=None):
+        self.calls.append({"model": model, "history": list(history), "prompt": prompt, "attachments": attachments})
+        for chunk in self.chunks:
+            yield chunk
+        if self.error is not None:
+            raise self.error
+
+    async def generate_image(self, *, prompt, reference=None):
+        self.calls.append({"prompt": prompt, "reference": reference})
+        if self.image_error is not None:
+            raise self.image_error
+        return self.image_result
+
+
+# ---------------------------------------------------------------- fixtures
+@pytest.fixture()
+def config(tmp_path) -> Config:
+    return Config(
+        telegram_bot_token="123456:AAFake",
+        gemini_api_key="fake-key",
+        db_path=tmp_path / "db.sqlite",
+        cooldown_seconds=0.0,
+    )
+
+
+@pytest.fixture()
+def db(tmp_path):
+    database = Database(tmp_path / "db.sqlite")
+    yield database
+    database.close()
+
+
+def make_bot(config: Config, db: Database, gemini: FakeGemini | None = None) -> tuple[MikasaBot, FakeGemini]:
+    fake_gemini = gemini or FakeGemini()
+    bot = MikasaBot(config, db, fake_gemini)  # type: ignore[arg-type]
+    bot.bot_id = 999
+    bot.bot_username = "mikasa_bot"
+    return bot, fake_gemini
+
+
+def make_context(api: FakeAPI) -> SimpleNamespace:
+    return SimpleNamespace(bot=FakeBot(api))
+
+
+# ------------------------------------------------------------- _respond core
+async def test_respond_success_saves_history_and_renders_html(config, db):
+    api = FakeAPI()
+    message = FakeMessage(api, text="halo")
+    gemini = FakeGemini(chunks=["Halo ", "**dunia**", "!\n\n```python\nprint(1)\n```"])
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    expected_md = "Halo **dunia**!\n\n```python\nprint(1)\n```"
+    assert gemini.calls[0]["prompt"] == "halo"
+    assert gemini.calls[0]["history"] == []
+    assert gemini.calls[0]["model"] == config.gemini_model
+    assert gemini.calls[0]["attachments"] is None
+
+    live = api.live_messages()
+    assert len(live) == 1
+    assert live[0]["parse_mode"] == "HTML"
+    assert live[0]["text"] == markdown_to_html(expected_md)
+    assert live[0]["replies_to"] == message.message_id
+    assert db.get_history(100, 10) == [("user", "halo"), ("model", expected_md)]
+    assert api.actions and api.actions[0]["action"] == "typing"
+
+
+async def test_respond_uses_chat_model_and_existing_history(config, db):
+    api = FakeAPI()
+    db.add_exchange(100, "sebelumnya", "jawaban lama")
+    db.set_chat_model(100, "gemini-3.8-flash")
+    gemini = FakeGemini(chunks=["Jawaban baru"])
+    bot, _ = make_bot(config, db, gemini)
+    message = FakeMessage(api, text="lanjut")
+
+    await bot._respond(message, make_context(api), prompt="lanjut", history_user_text="lanjut")
+
+    call = gemini.calls[0]
+    assert call["model"] == "gemini-3.8-flash"
+    assert call["history"] == [("user", "sebelumnya"), ("model", "jawaban lama")]
+    assert db.get_history(100, 10)[-2:] == [("user", "lanjut"), ("model", "Jawaban baru")]
+
+
+async def test_respond_error_without_text_shows_error_in_status(config, db):
+    api = FakeAPI()
+    message = FakeMessage(api, text="halo")
+    gemini = FakeGemini(error=GeminiError("API key Gemini ditolak."))
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    live = api.live_messages()
+    assert len(live) == 1
+    assert live[0]["text"] == "⚠️ API key Gemini ditolak."
+    assert live[0]["parse_mode"] is None
+    assert db.get_history(100, 10) == []
+
+
+async def test_respond_partial_error_marks_truncated_and_skips_history(config, db):
+    api = FakeAPI()
+    message = FakeMessage(api, text="halo")
+    gemini = FakeGemini(chunks=["Sebagian jawaban"], error=GeminiRateLimitError("Terlalu ramai, coba lagi."))
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    live = api.live_messages()
+    assert len(live) == 1
+    assert live[0]["parse_mode"] == "HTML"
+    assert "Sebagian jawaban" in live[0]["text"]
+    assert "<b>⚠️ Respons terpotong:</b> Terlalu ramai, coba lagi." in live[0]["text"]
+    assert db.get_history(100, 10) == []
+
+
+async def test_respond_empty_text_shows_warning(config, db):
+    api = FakeAPI()
+    message = FakeMessage(api, text="halo")
+    bot, _ = make_bot(config, db, FakeGemini(chunks=["   "]))
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    live = api.live_messages()
+    assert len(live) == 1
+    assert "belum bisa menjawab" in live[0]["text"]
+    assert db.get_history(100, 10) == []
+
+
+async def test_respond_long_output_splits_into_multiple_messages(config, db):
+    api = FakeAPI()
+    message = FakeMessage(api, text="panjang")
+    paragraphs = [f"**Paragraf {i}** " + "isi " * 60 for i in range(20)]
+    long_md = "\n\n".join(p.strip() for p in paragraphs)
+    gemini = FakeGemini(chunks=[long_md])
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="panjang", history_user_text="panjang")
+
+    expected_chunks = render_chunks(long_md)
+    assert len(expected_chunks) >= 2
+    live = api.live_messages()
+    assert [rec["text"] for rec in live] == expected_chunks
+    for rec in live:
+        assert rec["parse_mode"] == "HTML"
+        assert len(rec["text"].encode("utf-16-le")) // 2 <= 4096
+    assert db.get_history(100, 10)[-1] == ("model", long_md)
+    assert len(api.photos) == 0
+
+
+async def test_respond_streaming_preview_grows_messages(config, db, monkeypatch):
+    monkeypatch.setattr(handlers_module, "PREVIEW_INTERVAL_SECONDS", 0.0)
+    api = FakeAPI()
+    message = FakeMessage(api, text="panjang")
+    chunks = [f"Paragraf {i}: " + "kata " * 100 + "\n\n" for i in range(8)]
+    gemini = FakeGemini(chunks=chunks)
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="panjang", history_user_text="panjang")
+
+    full_text = "".join(chunks).strip()
+    expected_chunks = render_chunks(full_text)
+    assert len(expected_chunks) >= 2
+    live = api.live_messages()
+    assert [rec["text"] for rec in live] == expected_chunks
+    assert all(rec["parse_mode"] == "HTML" for rec in live)
+    assert db.get_history(100, 10)[-1] == ("model", full_text)
+
+
+async def test_respond_html_parse_error_falls_back_to_plain(config, db):
+    api = FakeAPI()
+    api.fail_edit_parse_error = True
+    message = FakeMessage(api, text="halo")
+    gemini = FakeGemini(chunks=["**Halo**"])
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    live = api.live_messages()
+    assert len(live) == 1
+    assert live[0]["text"] == "Halo"
+    assert live[0]["parse_mode"] is None
+    assert db.get_history(100, 10)[-1] == ("model", "**Halo**")
+
+
+async def test_respond_edit_failure_falls_back_to_new_message(config, db):
+    api = FakeAPI()
+    api.edit_forbidden = True
+    message = FakeMessage(api, text="halo")
+    gemini = FakeGemini(chunks=["**Halo** dunia"])
+    bot, _ = make_bot(config, db, gemini)
+
+    await bot._respond(message, make_context(api), prompt="halo", history_user_text="halo")
+
+    live = api.live_messages()
+    assert len(live) == 2
+    assert live[0]["text"] == THINKING_TEXT  # placeholder tidak bisa diedit
+    assert live[1]["text"] == "<b>Halo</b> dunia"
+    assert live[1]["parse_mode"] == "HTML"
+    assert db.get_history(100, 10)[-1] == ("model", "**Halo** dunia")
+
+
+# --------------------------------------------------------------- commands
+async def test_cmd_start_and_help(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    msg = FakeMessage(api, text="/start", track=True)
+    await bot.cmd_start(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    rec = api.live_messages()[-1]
+    assert rec["parse_mode"] == "HTML"
+    assert "Mikasa" in rec["text"]
+
+    msg2 = FakeMessage(api, text="/help", track=True)
+    await bot.cmd_help(SimpleNamespace(effective_message=msg2), make_context(api))  # type: ignore[arg-type]
+    rec = api.live_messages()[-1]
+    assert "/reset" in rec["text"] and "/model" in rec["text"] and "/gambar" in rec["text"]
+    assert "@mikasa_bot" in rec["text"]
+
+
+async def test_cmd_reset(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    db.add_exchange(100, "a", "b")
+    msg = FakeMessage(api, text="/reset")
+    await bot.cmd_reset(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert api.live_messages()[-1]["text"].startswith("🧹")
+    assert db.get_history(100, 10) == []
+
+    msg2 = FakeMessage(api, text="/reset")
+    await bot.cmd_reset(SimpleNamespace(effective_message=msg2), make_context(api))  # type: ignore[arg-type]
+    assert "Belum ada riwayat" in api.live_messages()[-1]["text"]
+
+
+async def test_cmd_model_show_and_switch(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    ctx = make_context(api)
+
+    msg = FakeMessage(api, text="/model")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=[], bot=ctx.bot))  # type: ignore[arg-type]
+    rec = api.live_messages()[-1]
+    assert rec["parse_mode"] == "HTML"
+    assert config.gemini_model in rec["text"]
+    assert "gemini-3.5-flash-lite" in rec["text"]
+
+    msg = FakeMessage(api, text="/model gemini-3.8-flash")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-3.8-flash"], bot=ctx.bot))  # type: ignore[arg-type]
+    assert db.get_chat_model(100) == "gemini-3.8-flash"
+    assert "gemini-3.8-flash" in api.live_messages()[-1]["text"]
+
+    msg = FakeMessage(api, text="/model default")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["default"], bot=ctx.bot))  # type: ignore[arg-type]
+    assert db.get_chat_model(100) is None
+    assert "default" in api.live_messages()[-1]["text"].lower()
+
+    msg = FakeMessage(api, text="/model ../etc/passwd")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["../etc/passwd"], bot=ctx.bot))  # type: ignore[arg-type]
+    assert db.get_chat_model(100) is None
+    assert "tidak valid" in api.live_messages()[-1]["text"]
+
+
+async def test_cmd_model_group_requires_admin(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+
+    group_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="member")
+    msg = FakeMessage(api, chat=group_chat, text="/model gemini-helium")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-helium"], bot=make_context(api).bot))  # type: ignore[arg-type]
+    assert db.get_chat_model(-500) is None
+    assert "Hanya admin" in api.live_messages()[-1]["text"]
+
+    admin_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="administrator")
+    msg = FakeMessage(api, chat=admin_chat, text="/model gemini-helium")
+    await bot.cmd_model(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["gemini-helium"], bot=make_context(api).bot))  # type: ignore[arg-type]
+    assert db.get_chat_model(-500) == "gemini-helium"
+
+
+# ----------------------------------------------------------------- gambar
+async def test_cmd_gambar_disabled(tmp_path, db):
+    api = FakeAPI()
+    cfg = Config(
+        telegram_bot_token="123456:AAFake",
+        gemini_api_key="fake-key",
+        db_path=tmp_path / "db.sqlite",
+        enable_image_generation=False,
+    )
+    bot, gemini = make_bot(cfg, db)
+    msg = FakeMessage(api, text="/gambar kucing")
+    await bot.cmd_gambar(SimpleNamespace(effective_message=msg), SimpleNamespace(args=["kucing"], bot=make_context(api).bot))  # type: ignore[arg-type]
+    assert "dinonaktifkan" in api.live_messages()[-1]["text"]
+    assert gemini.calls == []
+
+
+async def test_cmd_gambar_without_prompt_shows_usage(config, db):
+    api = FakeAPI()
+    bot, gemini = make_bot(config, db)
+    msg = FakeMessage(api, text="/gambar")
+    await bot.cmd_gambar(SimpleNamespace(effective_message=msg), SimpleNamespace(args=[], bot=make_context(api).bot))  # type: ignore[arg-type]
+    text = api.live_messages()[-1]["text"]
+    assert "Gunakan: /gambar" in text
+    assert gemini.calls == []
+
+
+async def test_cmd_gambar_success_and_history(config, db):
+    api = FakeAPI()
+    result = ImageResult(image=b"PNGDATA", mime_type="image/png", text="Kucing lucu memakai helm")
+    gemini = FakeGemini(image_result=result)
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="/gambar kucing astronot")
+
+    await bot.cmd_gambar(
+        SimpleNamespace(effective_message=msg),
+        SimpleNamespace(args=["kucing", "astronot"], bot=make_context(api).bot),  # type: ignore[arg-type]
+    )
+
+    assert gemini.calls[0]["prompt"] == "kucing astronot"
+    assert gemini.calls[0]["reference"] is None
+    assert api.photos and api.photos[0]["caption"] == "Kucing lucu memakai helm"
+    live = api.live_messages()
+    assert len(live) == 1  # placeholder dihapus, tersisa pesan foto
+    assert live[0]["text"] == "[foto] Kucing lucu memakai helm"
+    assert db.get_history(100, 10) == [
+        ("user", "[Minta gambar] kucing astronot"),
+        ("model", "[Mikasa membuat gambar] Kucing lucu memakai helm"),
+    ]
+
+
+async def test_cmd_gambar_edits_replied_photo(config, db):
+    api = FakeAPI()
+    result = ImageResult(image=b"JPGDATA", mime_type="image/jpeg", text="")
+    gemini = FakeGemini(image_result=result)
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="/gambar jadikan hitam putih")
+    msg.reply_to_message = SimpleNamespace(
+        photo=[SimpleNamespace(file_id="f1", file_size=8)],
+        document=None,
+    )
+    context = SimpleNamespace(args=["jadikan", "hitam", "putih"], bot=make_context(api).bot)
+
+    await bot.cmd_gambar(SimpleNamespace(effective_message=msg), context)  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["prompt"] == "jadikan hitam putih"
+    assert call["reference"].data == b"FILEDATA"
+    assert call["reference"].mime_type == "image/jpeg"
+    # tanpa teks dari model, caption memakai prompt
+    assert api.photos[0]["caption"] == "🎨 jadikan hitam putih"
+
+
+async def test_cmd_gambar_group_admin_only_by_default(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(image_result=ImageResult(image=b"PNG", mime_type="image/png", text=""))
+    bot, _ = make_bot(config, db, gemini)
+
+    member_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="member")
+    msg = FakeMessage(api, chat=member_chat, text="/gambar kucing")
+    await bot.cmd_gambar(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls == []
+    assert "Hanya admin grup" in api.live_messages()[-1]["text"]
+
+    admin_chat = FakeChat(chat_id=-500, chat_type="supergroup", member_status="administrator")
+    msg = FakeMessage(api, chat=admin_chat, text="/gambar kucing")
+    await bot.cmd_gambar(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert len(gemini.calls) == 1
+    assert api.photos
+
+
+async def test_cmd_gambar_error_shows_message(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(image_error=GeminiImageError("Kuota gambar habis."))
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="/gambar kucing")
+    await bot.cmd_gambar(
+        SimpleNamespace(effective_message=msg),
+        SimpleNamespace(args=["kucing"], bot=make_context(api).bot),  # type: ignore[arg-type]
+    )
+    live = api.live_messages()
+    assert len(live) == 1
+    assert live[0]["text"] == "⚠️ Kuota gambar habis."
+    assert api.photos == []
+    assert db.get_history(100, 10) == []
+
+
+# ------------------------------------------------------------- text/media
+async def test_on_text_private_responds(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Hai juga!"])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="halo mikasa", chat=FakeChat(100, "private"))
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert gemini.calls[0]["prompt"] == "halo mikasa"
+    assert db.get_history(100, 10)[-2:] == [("user", "halo mikasa"), ("model", "Hai juga!")]
+
+
+async def test_on_text_group_only_when_mentioned_or_replied(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Hai!"])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    msg = FakeMessage(api, chat=group, text="halo semua")
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls == []
+
+    msg = FakeMessage(api, chat=group, text="@mikasa_bot halo")
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls[0]["prompt"] == "halo"
+
+    msg = FakeMessage(api, chat=group, text="lanjut")
+    msg.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=999, is_bot=True))
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert len(gemini.calls) == 2
+    assert gemini.calls[1]["prompt"] == "lanjut"
+
+
+async def test_on_text_ignores_other_bots_and_empty_mention(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Hai!"])
+    bot, _ = make_bot(config, db, gemini)
+
+    other_bot = FakeMessage(api, text="halo", user_id=555, is_bot=True)
+    await bot.on_text(SimpleNamespace(effective_message=other_bot), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls == []
+
+    only_mention = FakeMessage(api, text="@mikasa_bot")
+    await bot.on_text(SimpleNamespace(effective_message=only_mention), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls == []
+    assert "ada yang bisa Mikasa bantu" in api.live_messages()[-1]["text"]
+
+
+async def test_on_media_photo_with_caption(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Itu gambar kucing."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text=None, chat=FakeChat(100, "private"))
+    msg.photo = [SimpleNamespace(file_id="p1", file_size=8)]
+    msg.caption = "apa ini?"
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["prompt"] == "apa ini?"
+    assert call["attachments"][0] == Attachment(data=b"FILEDATA", mime_type="image/jpeg")
+    assert db.get_history(100, 10)[-2:] == [("user", "[Gambar] apa ini?"), ("model", "Itu gambar kucing.")]
+
+
+async def test_on_media_voice_without_caption_uses_default_prompt(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Isi pesan suaranya..."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text=None)
+    msg.voice = SimpleNamespace(file_id="v1", file_size=8, mime_type="audio/ogg")
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["prompt"].startswith("Transkripsikan pesan suara")
+    assert call["attachments"][0].mime_type == "audio/ogg"
+    assert db.get_history(100, 10)[-2] == ("user", "[Pesan suara]")
+
+
+async def test_on_media_group_without_mention_ignored(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["x"])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, chat=FakeChat(-500, "supergroup"), text=None)
+    msg.photo = [SimpleNamespace(file_id="p1", file_size=8)]
+    msg.caption = "lihat ini"
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls == []
+
+    msg = FakeMessage(api, chat=FakeChat(-500, "supergroup"), text=None)
+    msg.photo = [SimpleNamespace(file_id="p1", file_size=8)]
+    msg.caption = "@mikasa_bot lihat ini"
+    await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls[0]["prompt"] == "lihat ini"
+    assert db.get_history(-500, 10)[-2] == ("user", "[Gambar] lihat ini")
+
+
+async def test_on_media_too_large_file_rejected(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["x"])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text=None)
+    msg.photo = [SimpleNamespace(file_id="p1", file_size=15 * 1024 * 1024 + 1)]
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert "terlalu besar" in api.live_messages()[-1]["text"]
+
+
+async def test_extract_media_pdf_and_unsupported(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    ctx = make_context(api)
+
+    pdf = FakeMessage(api, text=None)
+    pdf.document = SimpleNamespace(file_id="d1", file_size=8, mime_type="application/pdf")
+    incoming = await bot._extract_media(ctx, pdf)  # type: ignore[arg-type]
+    assert incoming.label == "Dokumen PDF"
+    assert incoming.attachment is not None and incoming.attachment.mime_type == "application/pdf"
+
+    docx = FakeMessage(api, text=None)
+    docx.document = SimpleNamespace(file_id="d2", file_size=8, mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    with pytest.raises(UserError):
+        await bot._extract_media(ctx, docx)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- helpers
+def test_extract_prompt_variants(config, db):
+    bot, _ = make_bot(config, db)
+    assert bot._extract_prompt("@mikasa_bot halo dunia") == "halo dunia"
+    assert bot._extract_prompt("@Mikasa_Bot   halo\nbaris dua") == "halo\nbaris dua"
+    assert bot._extract_prompt("@mikasa_bot") == ""
+    assert bot._extract_prompt("halo @mikasa_bot!") == "halo !"
+    assert bot._extract_prompt("@lain halo") == "@lain halo"
+    assert bot._extract_prompt(None) == ""
+    assert bot._extract_prompt("   ") == ""
+
+
+def test_extract_command_prompt_variants(config, db):
+    bot, _ = make_bot(config, db)
+    assert bot._extract_command_prompt("/gambar kucing lucu") == "kucing lucu"
+    assert bot._extract_command_prompt("/gambar@mikasa_bot kucing lucu") == "kucing lucu"
+    assert bot._extract_command_prompt("/gambar") == ""
+    assert bot._extract_command_prompt("/gambar   \n  baris dua") == "baris dua"
+
+
+def test_extension_and_truncate(config, db):
+    bot, _ = make_bot(config, db)
+    assert bot._extension_for("image/png") == "png"
+    assert bot._extension_for("image/jpeg") == "jpg"
+    assert bot._extension_for("image/webp") == "webp"
+    assert bot._extension_for("application/octet-stream") == "png"
+    assert bot._truncate("halo", 10) == "halo"
+    assert bot._truncate("abcdefghij", 5) == "abcd…"
+
+
+def _update(payload_message: dict[str, Any]) -> Update:
+    update = Update.de_json({"update_id": 1, "message": payload_message}, None)
+    assert update is not None
+    return update
+
+
+_BASE_MSG = {"message_id": 5, "date": 0, "from": {"id": 7, "is_bot": False, "first_name": "A"}}
+
+
+def test_should_respond_with_real_update_objects(config, db):
+    bot, _ = make_bot(config, db)
+    group = {"id": -500, "type": "supergroup"}
+    private = {"id": 100, "type": "private"}
+
+    assert bot._should_respond(_update({**_BASE_MSG, "chat": private, "text": "halo"}).effective_message)
+    assert not bot._should_respond(_update({**_BASE_MSG, "chat": group, "text": "halo semua"}).effective_message)
+
+    mentioned = _update(
+        {
+            **_BASE_MSG,
+            "chat": group,
+            "text": "@mikasa_bot halo",
+            "entities": [{"type": "mention", "offset": 0, "length": 11}],
+        }
+    ).effective_message
+    assert bot._should_respond(mentioned)
+    assert bot._extract_prompt(mentioned.text) == "halo"
+
+    replied = _update(
+        {
+            **_BASE_MSG,
+            "chat": group,
+            "text": "lanjut",
+            "reply_to_message": {
+                "message_id": 4,
+                "date": 0,
+                "chat": group,
+                "from": {"id": 999, "is_bot": True, "first_name": "Mikasa"},
+                "text": "jawaban",
+            },
+        }
+    ).effective_message
+    assert bot._should_respond(replied)
+
+    replied_other = _update(
+        {
+            **_BASE_MSG,
+            "chat": group,
+            "text": "lanjut",
+            "reply_to_message": {
+                "message_id": 4,
+                "date": 0,
+                "chat": group,
+                "from": {"id": 8, "is_bot": False, "first_name": "B"},
+                "text": "pesan lain",
+            },
+        }
+    ).effective_message
+    assert not bot._should_respond(replied_other)
+
+    photo_caption = _update(
+        {
+            **_BASE_MSG,
+            "chat": group,
+            "photo": [{"file_id": "abc", "file_unique_id": "u", "width": 10, "height": 10}],
+            "caption": "@mikasa_bot apa ini?",
+            "caption_entities": [{"type": "mention", "offset": 0, "length": 11}],
+        }
+    ).effective_message
+    assert bot._should_respond(photo_caption)
+    assert bot._extract_prompt(photo_caption.caption) == "apa ini?"
+
+
+def test_is_other_bot(config, db):
+    bot, _ = make_bot(config, db)
+    other_bot = _update({**_BASE_MSG, "chat": {"id": 100, "type": "private"}, "text": "hi", "from": {"id": 555, "is_bot": True, "first_name": "Bot"}}).effective_message
+    assert bot._is_other_bot(other_bot)
+    human = _update({**_BASE_MSG, "chat": {"id": 100, "type": "private"}, "text": "hi"}).effective_message
+    assert not bot._is_other_bot(human)
+    anon_admin = _update(
+        {
+            "message_id": 9,
+            "date": 0,
+            "chat": {"id": -500, "type": "supergroup"},
+            "from": {"id": 1087968824, "is_bot": True, "first_name": "Group"},
+            "text": "@mikasa_bot halo",
+        }
+    ).effective_message
+    assert not bot._is_other_bot(anon_admin)
+
+
+async def test_check_cooldown(tmp_path, db):
+    cfg = Config(
+        telegram_bot_token="123456:AAFake",
+        gemini_api_key="fake-key",
+        db_path=tmp_path / "db.sqlite",
+        cooldown_seconds=5.0,
+    )
+    api = FakeAPI()
+    bot, _ = make_bot(cfg, db)
+    msg = FakeMessage(api, text="halo", chat=FakeChat(100, "private"))
+    assert await bot._check_cooldown(msg) is True
+    assert await bot._check_cooldown(msg) is False
+    assert "Tunggu" in api.live_messages()[-1]["text"]
+
+    group_msg = FakeMessage(api, text="halo", chat=FakeChat(-500, "supergroup"), user_id=8)
+    assert await bot._check_cooldown(group_msg) is True
+    before = len(api.live_messages())
+    assert await bot._check_cooldown(group_msg) is False
+    assert len(api.live_messages()) == before  # di grup diam saja saat cooldown
+
+
+def test_register_handlers(config, db):
+    bot, _ = make_bot(config, db)
+    app = ApplicationBuilder().token("123456:AAFakeTokenForTesting").build()
+    bot.register(app)
+    assert len(app.handlers[0]) == 8
+    assert len(app.error_handlers) == 1
