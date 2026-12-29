@@ -1,0 +1,7 @@
+# Untuk `npm run dev` (wrangler dev) secara lokal.
+# Salin menjadi .dev.vars (jangan di-commit).
+TELEGRAM_BOT_TOKEN=123456789:isi-token-bot-dari-BotFather
+GEMINI_API_KEY=isi-api-key-gemini
+TELEGRAM_WEBHOOK_SECRET=ganti-dengan-string-acak-panjang
+TELEGRAM_API_BASE=https://api.telegram.org
+GEMINI_API_BASE=https://generativelanguage.googleapis.com

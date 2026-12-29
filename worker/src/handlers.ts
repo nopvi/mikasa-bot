@@ -1,0 +1,843 @@
+// Handler Telegram untuk Mikasa Bot (port dari versi Python).
+//
+// Satu instance MikasaBot melayani satu chat (di dalam Durable Object).
+// Riwayat & pengaturan disimpan di ChatStore; efek samping keluar lewat
+// antarmuka TelegramApi dan GeminiApi yang bisa diganti saat pengujian.
+
+import type { BotConfig } from "./config";
+import { DEFAULT_CHUNK_LIMIT, escapeHtml, htmlToPlain, renderChunks } from "./formatting";
+import type { Attachment, GeminiApi, ImageResult } from "./gemini";
+import { GeminiError } from "./gemini";
+import type { ChatStore } from "./store";
+import type { TelegramApi } from "./telegram";
+import { TelegramApiError } from "./telegram";
+import type { TgMessage, TgUpdate } from "./types";
+import { base64ToBytes, bytesToBase64, escapeRegExp, sleep as defaultSleep } from "./util";
+
+export const THINKING_TEXT = "⏳ Mikasa sedang berpikir...";
+export const DRAWING_TEXT = "🎨 Mikasa sedang menggambar...";
+export const PREVIEW_INTERVAL_MS = 1200;
+export const CAPTION_LIMIT = 1000;
+export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (50/request) untuk potongan akhir
+export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
+
+// ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
+const ANONYMOUS_ADMIN_ID = 1087968824;
+
+export const MODEL_SUGGESTIONS: ReadonlyArray<readonly [string, string]> = [
+  ["gemini-3.5-flash-lite", "cepat & ramah kuota gratis (disarankan)"],
+  ["gemini-3.5-flash", "lebih pintar, kuota gratis lebih terbatas"],
+  ["gemini-3.8-flash", "pintar & stabil, kuota gratis kecil"],
+  ["gemini-helium", "model terbaru, kuota gratis sangat terbatas"],
+];
+
+// Seperti parser command Telegram/PTB: command berhenti di karakter non-command,
+// argumen diambil dari token setelah token pertama (dipisah spasi apa pun).
+const COMMAND_RE = /^\/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]+))?/;
+
+export class UserError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UserError";
+  }
+}
+
+export interface ParsedCommand {
+  name: string;
+  target?: string;
+  args: string;
+}
+
+export function parseCommand(text: string): ParsedCommand | null {
+  const match = COMMAND_RE.exec(text);
+  if (!match) return null;
+  const tokens = text.trim().split(/\s+/);
+  return {
+    name: match[1].toLowerCase(),
+    target: match[2] ? match[2] : undefined,
+    args: tokens.slice(1).join(" "),
+  };
+}
+
+export interface IncomingMedia {
+  attachment: Attachment;
+  label: string;
+  defaultPrompt: string;
+}
+
+export interface MikasaBotOptions {
+  botId: number;
+  botUsername: string;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  previewIntervalMs?: number;
+  maxPreviewCalls?: number;
+}
+
+export interface RespondOptions {
+  prompt: string;
+  historyUserText: string;
+  attachments?: Attachment[];
+}
+
+function topicThreadId(message: TgMessage): number | undefined {
+  return message.is_topic_message && typeof message.message_thread_id === "number"
+    ? message.message_thread_id
+    : undefined;
+}
+
+function firstToken(args: string): string {
+  const trimmed = args.trim();
+  if (!trimmed) return "";
+  return trimmed.split(/\s+/)[0];
+}
+
+export function isParseErrorDescription(description: string): boolean {
+  const msg = description.toLowerCase();
+  return (
+    msg.includes("can't parse entities") ||
+    msg.includes("can't find end tag") ||
+    msg.includes("unsupported start tag") ||
+    (msg.includes("entity") && msg.includes("parse"))
+  );
+}
+
+export class MikasaBot {
+  readonly botId: number;
+  readonly botUsername: string;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+  private readonly previewIntervalMs: number;
+  private readonly maxPreviewCalls: number;
+
+  constructor(
+    readonly config: BotConfig,
+    private readonly store: ChatStore,
+    private readonly gemini: GeminiApi,
+    private readonly telegram: TelegramApi,
+    options: MikasaBotOptions,
+  ) {
+    this.botId = options.botId;
+    this.botUsername = options.botUsername;
+    this.sleep = options.sleep ?? defaultSleep;
+    this.now = options.now ?? (() => Date.now());
+    this.previewIntervalMs = options.previewIntervalMs ?? PREVIEW_INTERVAL_MS;
+    this.maxPreviewCalls = options.maxPreviewCalls ?? MAX_PREVIEW_CALLS;
+  }
+
+  // ---------------------------------------------------------------- entry
+  async handleUpdate(update: TgUpdate): Promise<void> {
+    const message = update.message;
+    if (!message) return;
+    try {
+      await this.routeMessage(message);
+    } catch (err) {
+      console.error(`[mikasa] Kesalahan tak tertangani saat memproses update: ${String(err)}`);
+      try {
+        await this.sendReply(message, "Maaf, terjadi kesalahan tak terduga. Coba lagi beberapa saat lagi ya.");
+      } catch (replyErr) {
+        console.warn(`[mikasa] Gagal mengirim pesan kesalahan: ${String(replyErr)}`);
+      }
+    }
+  }
+
+  private async routeMessage(message: TgMessage): Promise<void> {
+    const text = message.text;
+    if (typeof text === "string") {
+      const command = parseCommand(text);
+      if (command) {
+        const target = command.target?.toLowerCase();
+        const ours = !target || target === this.botUsername.toLowerCase();
+        if (ours) {
+          switch (command.name) {
+            case "start":
+              await this.cmdStart(message);
+              return;
+            case "help":
+            case "bantuan":
+              await this.cmdHelp(message);
+              return;
+            case "reset":
+              await this.cmdReset(message);
+              return;
+            case "model":
+              await this.cmdModel(message, firstToken(command.args));
+              return;
+            case "gambar":
+              await this.cmdGambar(message);
+              return;
+            default:
+              break;
+          }
+        }
+        await this.onUnknownCommand(message);
+        return;
+      }
+      await this.onText(message);
+      return;
+    }
+
+    if (this.hasSupportedMedia(message)) {
+      await this.onMedia(message);
+    }
+  }
+
+  private hasSupportedMedia(message: TgMessage): boolean {
+    if (message.photo?.length || message.voice) return true;
+    const doc = message.document;
+    if (!doc) return false;
+    const mime = (doc.mime_type ?? "").toLowerCase();
+    return mime.startsWith("image/") || mime === "application/pdf";
+  }
+
+  // --------------------------------------------------------------- helpers
+  private isOtherBot(message: TgMessage): boolean {
+    const user = message.from;
+    return Boolean(user && user.is_bot && user.id !== ANONYMOUS_ADMIN_ID);
+  }
+
+  private isMentioned(message: TgMessage): boolean {
+    const username = this.botUsername.toLowerCase();
+    if (!username) return false;
+    const mention = `@${username}`;
+    const text = message.text ?? message.caption ?? "";
+    const entities = [...(message.entities ?? []), ...(message.caption_entities ?? [])];
+    for (const entity of entities) {
+      if (entity.type === "mention") {
+        if (text.slice(entity.offset, entity.offset + entity.length).toLowerCase() === mention) return true;
+      } else if (entity.type === "text_mention") {
+        if (entity.user && entity.user.id === this.botId) return true;
+      }
+    }
+    return text.toLowerCase().includes(mention);
+  }
+
+  private isReplyToBot(message: TgMessage): boolean {
+    const replied = message.reply_to_message;
+    return Boolean(replied?.from && replied.from.id === this.botId);
+  }
+
+  shouldRespond(message: TgMessage): boolean {
+    if (message.chat.type === "private") return true;
+    return this.isMentioned(message) || this.isReplyToBot(message);
+  }
+
+  extractPrompt(text: string | null | undefined): string {
+    // Buang mention @bot dari teks pengguna, sisakan isi pesannya.
+    if (!text) return "";
+    let value = text;
+    if (this.botUsername) {
+      const mentionRe = new RegExp(`@${escapeRegExp(this.botUsername)}\\b`, "gi");
+      value = value.replace(mentionRe, "");
+    }
+    value = value.replace(/[ \t]{2,}/g, " ");
+    return value.trim();
+  }
+
+  extractCommandPrompt(text: string | null | undefined): string {
+    const trimmed = (text ?? "").trim();
+    const match = /^\S+\s+([\s\S]*)$/.exec(trimmed);
+    let prompt = match ? match[1] : "";
+    if (this.botUsername) {
+      const mentionRe = new RegExp(`@${escapeRegExp(this.botUsername)}\\b`, "gi");
+      prompt = prompt.replace(mentionRe, "");
+    }
+    return prompt.trim();
+  }
+
+  private async checkCooldown(message: TgMessage): Promise<boolean> {
+    const user = message.from;
+    if (!user || this.config.cooldownSeconds <= 0) return true;
+    const now = this.now();
+    // Disimpan di SQLite per chat supaya cooldown tetap berlaku antar-alarm.
+    const last = this.store.getCooldown(user.id);
+    const remainingMs = last !== null ? this.config.cooldownSeconds * 1000 - (now - last) : 0;
+    if (remainingMs > 0) {
+      if (message.chat.type === "private") {
+        const seconds = Math.max(remainingMs / 1000, 0.1).toFixed(1);
+        await this.sendReply(message, `⏳ Tunggu ${seconds} detik sebelum kirim pesan lagi ya.`);
+      }
+      return false;
+    }
+    this.store.setCooldown(user.id, now);
+    return true;
+  }
+
+  private async isChatAdmin(message: TgMessage): Promise<boolean> {
+    if (message.chat.type === "private") return true;
+    if (message.sender_chat && message.sender_chat.id === message.chat.id) return true;
+    const user = message.from;
+    if (!user) return false;
+    try {
+      const member = await this.telegram.getChatMember(message.chat.id, user.id);
+      return member.status === "administrator" || member.status === "creator";
+    } catch (err) {
+      console.debug(`[mikasa] Gagal mengecek status admin: ${String(err)}`);
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------- kirim/edit pesan
+  private sendReply(
+    message: TgMessage,
+    text: string,
+    opts: { html?: boolean } = {},
+  ): Promise<TgMessage> {
+    return this.telegram.sendMessage(message.chat.id, text, {
+      parseMode: opts.html ? "HTML" : undefined,
+      replyToMessageId: message.message_id,
+      messageThreadId: topicThreadId(message),
+    });
+  }
+
+  private async sendChunk(message: TgMessage, htmlChunk: string): Promise<TgMessage> {
+    try {
+      return await this.telegram.sendMessage(message.chat.id, htmlChunk, {
+        parseMode: "HTML",
+        messageThreadId: topicThreadId(message),
+      });
+    } catch (err) {
+      if (err instanceof TelegramApiError && isParseErrorDescription(err.description)) {
+        console.warn(`[mikasa] HTML ditolak Telegram, kirim sebagai teks biasa: ${err.description}`);
+        return await this.telegram.sendMessage(message.chat.id, htmlToPlain(htmlChunk), {
+          messageThreadId: topicThreadId(message),
+        });
+      }
+      throw err;
+    }
+  }
+
+  private async safeEdit(chatId: number, messageId: number, htmlChunk: string): Promise<boolean> {
+    // Edit pesan dengan HTML; fallback ke teks biasa. true kalau berhasil.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.telegram.editMessageText(chatId, messageId, htmlChunk, { parseMode: "HTML" });
+        return true;
+      } catch (err) {
+        if (!(err instanceof TelegramApiError)) {
+          console.warn(`[mikasa] Gagal mengedit pesan: ${String(err)}`);
+          return false;
+        }
+        if (err.errorCode === 429 && err.retryAfter !== undefined) {
+          if (attempt === 0) {
+            await this.sleep((err.retryAfter + 0.5) * 1000);
+            continue;
+          }
+          return false;
+        }
+        const msg = err.description.toLowerCase();
+        if (msg.includes("message is not modified")) return true;
+        if (isParseErrorDescription(err.description)) {
+          try {
+            await this.telegram.editMessageText(chatId, messageId, htmlToPlain(htmlChunk));
+            return true;
+          } catch (plainErr) {
+            console.debug(`[mikasa] Fallback teks biasa juga gagal: ${String(plainErr)}`);
+            return false;
+          }
+        }
+        if (msg.includes("message can't be edited") || msg.includes("message to edit not found")) {
+          return false;
+        }
+        console.warn(`[mikasa] Gagal mengedit pesan: ${err.description}`);
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private async replaceSingle(message: TgMessage, targetId: number, text: string): Promise<void> {
+    // Ganti isi pesan status dengan teks biasa (dipakai untuk pesan error).
+    try {
+      await this.telegram.editMessageText(message.chat.id, targetId, text);
+      return;
+    } catch (err) {
+      if (err instanceof TelegramApiError && err.description.toLowerCase().includes("message is not modified")) {
+        return;
+      }
+      console.debug(`[mikasa] Gagal mengedit pesan status: ${String(err)}`);
+    }
+    try {
+      await this.sendReply(message, text);
+    } catch (err) {
+      console.debug(`[mikasa] Gagal mengirim pesan status pengganti: ${String(err)}`);
+    }
+  }
+
+  private async finalizeChunks(
+    message: TgMessage,
+    sent: number[],
+    shown: string[],
+    chunks: string[],
+  ): Promise<void> {
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const chunk = chunks[idx];
+      if (idx < sent.length) {
+        if (shown[idx] === chunk) continue;
+        if (await this.safeEdit(message.chat.id, sent[idx], chunk)) {
+          shown[idx] = chunk;
+        } else {
+          try {
+            const replacement = await this.sendChunk(message, chunk);
+            sent[idx] = replacement.message_id;
+            shown[idx] = chunk;
+          } catch (err) {
+            console.error(`[mikasa] Gagal mengirim potongan jawaban #${idx}: ${String(err)}`);
+          }
+        }
+      } else {
+        try {
+          const newMessage = await this.sendChunk(message, chunk);
+          sent.push(newMessage.message_id);
+          shown.push(chunk);
+        } catch (err) {
+          console.error(`[mikasa] Gagal mengirim potongan jawaban #${idx}: ${String(err)}`);
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- alur jawab
+  async respond(message: TgMessage, options: RespondOptions): Promise<void> {
+    const chatId = message.chat.id;
+    const model = this.store.getChatModel() || this.config.geminiModel;
+    const history = this.store.getHistory(this.config.maxHistoryMessages);
+    const threadId = topicThreadId(message);
+
+    try {
+      await this.telegram.sendChatAction(chatId, "typing");
+    } catch (err) {
+      console.debug(`[mikasa] Gagal mengirim status mengetik: ${String(err)}`);
+    }
+
+    const status = await this.telegram.sendMessage(chatId, THINKING_TEXT, {
+      replyToMessageId: message.message_id,
+      messageThreadId: threadId,
+    });
+    const sent: number[] = [status.message_id];
+    const shown: string[] = [THINKING_TEXT];
+    let text = "";
+    let lastPreviewAt = 0;
+    let previewCalls = 0;
+
+    const refreshPreview = async (): Promise<void> => {
+      if (previewCalls >= this.maxPreviewCalls) return;
+      const now = this.now();
+      if (now - lastPreviewAt < this.previewIntervalMs || !text.trim()) return;
+      const chunks = renderChunks(text, DEFAULT_CHUNK_LIMIT);
+      if (!chunks.length) return;
+      lastPreviewAt = now;
+
+      const previousCount = sent.length;
+      while (sent.length < chunks.length) {
+        if (previewCalls >= this.maxPreviewCalls) return;
+        const idx = sent.length;
+        try {
+          const newMessage = await this.sendChunk(message, chunks[idx]);
+          sent.push(newMessage.message_id);
+          shown.push(chunks[idx]);
+          previewCalls += 1;
+        } catch (err) {
+          console.warn(`[mikasa] Gagal mengirim pratinjau jawaban: ${String(err)}`);
+          return;
+        }
+      }
+
+      const editable = Math.min(previousCount, chunks.length);
+      for (let idx = Math.max(0, editable - 2); idx < editable; idx += 1) {
+        if (shown[idx] === chunks[idx]) continue;
+        if (previewCalls >= this.maxPreviewCalls) return;
+        previewCalls += 1;
+        if (await this.safeEdit(chatId, sent[idx], chunks[idx])) {
+          shown[idx] = chunks[idx];
+        }
+      }
+    };
+
+    let error: GeminiError | null = null;
+    try {
+      for await (const delta of this.gemini.streamReply({
+        model,
+        history,
+        prompt: options.prompt,
+        attachments: options.attachments,
+      })) {
+        text += delta;
+        await refreshPreview();
+      }
+    } catch (err) {
+      if (err instanceof GeminiError) {
+        error = err;
+      } else {
+        console.error(`[mikasa] Kesalahan tak terduga saat streaming jawaban Gemini: ${String(err)}`);
+        error = new GeminiError(
+          "Terjadi kendala tak terduga saat membuat jawaban. Coba lagi ya.",
+          String(err),
+        );
+      }
+    }
+
+    let finalText = text.trim();
+
+    if (error) {
+      console.warn(`[mikasa] Gagal mendapatkan jawaban Gemini: ${error.detail || error.userMessage}`);
+      if (!finalText) {
+        await this.replaceSingle(message, sent[0], "⚠️ " + error.userMessage);
+        return;
+      }
+      finalText += `\n\n**⚠️ Respons terpotong:** ${error.userMessage}`;
+      const chunks = renderChunks(finalText, DEFAULT_CHUNK_LIMIT);
+      if (chunks.length) await this.finalizeChunks(message, sent, shown, chunks);
+      return;
+    }
+
+    if (!finalText) {
+      await this.replaceSingle(
+        message,
+        sent[0],
+        "⚠️ Mikasa belum bisa menjawab itu. Coba kirim ulang dengan kalimat lain ya.",
+      );
+      return;
+    }
+
+    const chunks = renderChunks(finalText, DEFAULT_CHUNK_LIMIT);
+    await this.finalizeChunks(message, sent, shown, chunks);
+    this.store.addExchange(options.historyUserText, finalText);
+  }
+
+  // -------------------------------------------------------------- commands
+  async cmdStart(message: TgMessage): Promise<void> {
+    const text =
+      "Halo! 👋 Aku <b>Mikasa</b>, asisten AI bertenaga Gemini.\n\n" +
+      "Kirim pertanyaan apa saja dan aku akan menjawab — aku juga bisa membaca gambar, " +
+      "pesan suara, dan dokumen PDF.\n\n" +
+      "Ketik /help untuk melihat semua yang bisa aku lakukan.";
+    await this.sendReply(message, text, { html: true });
+  }
+
+  async cmdHelp(message: TgMessage): Promise<void> {
+    const mention = this.botUsername ? `@${this.botUsername}` : "aku";
+    const lines = [
+      "<b>Yang bisa Mikasa lakukan</b>",
+      "• Ngobrol dan menjawab pertanyaan (ingat konteks percakapan)",
+      "• Memahami foto, pesan suara, dan dokumen PDF — kirim langsung atau reply pesannya",
+      "",
+      "<b>Perintah</b>",
+      "/start — sapa Mikasa",
+      "/help — tampilkan bantuan ini",
+      "/reset — hapus riwayat percakapan di chat ini",
+      "/model — lihat model aktif; /model &lt;nama&gt; untuk mengganti (admin di grup)",
+    ];
+    if (this.config.enableImageGeneration) {
+      lines.push(
+        "/gambar &lt;deskripsi&gt; — buat gambar; reply foto + /gambar &lt;instruksi&gt; untuk mengeditnya",
+      );
+    } else {
+      lines.push("• Fitur gambar sedang dinonaktifkan di bot ini");
+    }
+    lines.push("", `<b>Di grup:</b> mention ${mention} atau reply pesan Mikasa supaya aku menjawab.`);
+    await this.sendReply(message, lines.join("\n"), { html: true });
+  }
+
+  async cmdReset(message: TgMessage): Promise<void> {
+    const removed = this.store.clearHistory();
+    if (removed) {
+      await this.sendReply(
+        message,
+        "🧹 Riwayat percakapan di chat ini sudah dihapus. Kita mulai dari awal lagi ya!",
+      );
+    } else {
+      await this.sendReply(message, "Belum ada riwayat percakapan di chat ini.");
+    }
+  }
+
+  async cmdModel(message: TgMessage, requestedArg: string): Promise<void> {
+    const defaultModel = this.config.geminiModel;
+    const current = this.store.getChatModel() || defaultModel;
+    const requested = requestedArg.trim();
+
+    if (!requested) {
+      const suggestions = MODEL_SUGGESTIONS.map(
+        ([name, desc]) => `• <code>${escapeHtml(name)}</code> — ${escapeHtml(desc)}`,
+      ).join("\n");
+      const text =
+        `🤖 Model aktif di chat ini: <code>${escapeHtml(current)}</code>\n` +
+        `Default bot: <code>${escapeHtml(defaultModel)}</code>\n\n` +
+        `<b>Rekomendasi:</b>\n${suggestions}\n\n` +
+        "Ganti model: <code>/model &lt;nama-model&gt;</code>\n" +
+        "Kembali ke default: <code>/model default</code>";
+      await this.sendReply(message, text, { html: true });
+      return;
+    }
+
+    if (!(await this.isChatAdmin(message))) {
+      await this.sendReply(message, "Hanya admin grup yang bisa mengganti model di sini.");
+      return;
+    }
+
+    if (["default", "reset", "env"].includes(requested.toLowerCase())) {
+      this.store.setChatModel(null);
+      await this.sendReply(
+        message,
+        `Model untuk chat ini dikembalikan ke default: ${defaultModel}`,
+      );
+      return;
+    }
+
+    if (!MODEL_ID_RE.test(requested)) {
+      await this.sendReply(message, "Nama model tidak valid. Contoh: /model gemini-3.5-flash-lite");
+      return;
+    }
+
+    this.store.setChatModel(requested);
+    await this.sendReply(
+      message,
+      `Model untuk chat ini diganti ke: ${requested}\n` +
+        "Riwayat percakapan tetap tersimpan. Kalau modelnya tidak tersedia untuk API key ini, " +
+        "Gemini akan memberi tahu saat kamu mengirim pesan.",
+    );
+  }
+
+  // ----------------------------------------------------------------- gambar
+  async cmdGambar(message: TgMessage): Promise<void> {
+    if (!this.config.enableImageGeneration) {
+      await this.sendReply(message, "Fitur gambar sedang dinonaktifkan di bot ini.");
+      return;
+    }
+    if (
+      this.config.imageAdminOnly &&
+      message.chat.type !== "private" &&
+      !(await this.isChatAdmin(message))
+    ) {
+      await this.sendReply(message, "Hanya admin grup yang bisa memakai /gambar di sini.");
+      return;
+    }
+
+    const prompt = this.extractCommandPrompt(message.text ?? "");
+    let reference: Attachment | null = null;
+    const replied = message.reply_to_message;
+    if (replied) {
+      try {
+        if (replied.photo?.length) {
+          const photo = replied.photo[replied.photo.length - 1];
+          reference = {
+            data: await this.download(photo.file_id, photo.file_size),
+            mimeType: "image/jpeg",
+          };
+        } else if (replied.document && (replied.document.mime_type ?? "").startsWith("image/")) {
+          const doc = replied.document;
+          reference = {
+            data: await this.download(doc.file_id, doc.file_size),
+            mimeType: doc.mime_type || "image/png",
+          };
+        }
+      } catch (err) {
+        if (err instanceof UserError) {
+          await this.sendReply(message, err.message);
+          return;
+        }
+        throw err;
+      }
+    }
+
+    if (!prompt) {
+      await this.sendReply(
+        message,
+        "Gunakan: /gambar <deskripsi gambar>\n" +
+          "Contoh: /gambar kucing oranye memakai helm astronot, gaya lukisan digital\n" +
+          "Bisa juga: reply sebuah foto lalu kirim /gambar <instruksi> untuk mengeditnya.",
+      );
+      return;
+    }
+
+    if (!(await this.checkCooldown(message))) return;
+
+    const chatId = message.chat.id;
+    const threadId = topicThreadId(message);
+    const placeholder = await this.telegram.sendMessage(chatId, DRAWING_TEXT, {
+      replyToMessageId: message.message_id,
+      messageThreadId: threadId,
+    });
+    try {
+      await this.telegram.sendChatAction(chatId, "upload_photo");
+    } catch (err) {
+      console.debug(`[mikasa] Gagal mengirim status upload foto: ${String(err)}`);
+    }
+
+    let result: ImageResult;
+    try {
+      result = await this.gemini.generateImage({ prompt, reference });
+    } catch (err) {
+      if (!(err instanceof GeminiError)) throw err;
+      console.warn(`[mikasa] Gagal membuat gambar: ${err.detail || err.userMessage}`);
+      await this.replaceSingle(message, placeholder.message_id, "⚠️ " + err.userMessage);
+      return;
+    }
+
+    let caption = (result.text || "").trim() || `🎨 ${prompt}`;
+    caption = this.truncate(caption, CAPTION_LIMIT);
+
+    try {
+      const bytes = base64ToBytes(result.image);
+      await this.telegram.sendPhoto(
+        chatId,
+        {
+          bytes,
+          filename: `mikasa.${this.extensionFor(result.mimeType)}`,
+          mimeType: result.mimeType,
+        },
+        caption,
+        { replyToMessageId: message.message_id, messageThreadId: threadId },
+      );
+    } catch (err) {
+      console.error(`[mikasa] Gagal mengirim gambar ke Telegram: ${String(err)}`);
+      await this.replaceSingle(
+        message,
+        placeholder.message_id,
+        "⚠️ Gambar berhasil dibuat, tapi gagal dikirim ke Telegram. Coba lagi ya.",
+      );
+      return;
+    }
+
+    try {
+      await this.telegram.deleteMessage(chatId, placeholder.message_id);
+    } catch (err) {
+      console.debug(`[mikasa] Gagal menghapus pesan status gambar: ${String(err)}`);
+    }
+    this.store.addExchange(`[Minta gambar] ${prompt}`, `[Mikasa membuat gambar] ${caption}`);
+  }
+
+  extensionFor(mimeType: string): string {
+    const mapping: Record<string, string> = {
+      "image/png": "png",
+      "image/jpeg": "jpg",
+      "image/jpg": "jpg",
+      "image/webp": "webp",
+      "image/gif": "gif",
+    };
+    return mapping[(mimeType || "").toLowerCase()] ?? "png";
+  }
+
+  truncate(text: string, limit: number): string {
+    if (text.length <= limit) return text;
+    return text.slice(0, limit - 1).trimEnd() + "…";
+  }
+
+  // ------------------------------------------------------------------- teks
+  async onText(message: TgMessage): Promise<void> {
+    if (!message.text) return;
+    if (this.isOtherBot(message) || !this.shouldRespond(message)) return;
+    const prompt = this.extractPrompt(message.text);
+    if (!prompt) {
+      await this.sendReply(message, "Iya, ada yang bisa Mikasa bantu? 😊");
+      return;
+    }
+    if (!(await this.checkCooldown(message))) return;
+    await this.respond(message, { prompt, historyUserText: prompt });
+  }
+
+  async onUnknownCommand(message: TgMessage): Promise<void> {
+    if (message.chat.type !== "private" && !this.shouldRespond(message)) return;
+    await this.sendReply(message, "Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.");
+  }
+
+  // ------------------------------------------------------------------ media
+  async onMedia(message: TgMessage): Promise<void> {
+    if (this.isOtherBot(message) || !this.shouldRespond(message)) return;
+    let incoming: IncomingMedia;
+    try {
+      incoming = await this.extractMedia(message);
+    } catch (err) {
+      if (err instanceof UserError) {
+        await this.sendReply(message, err.message);
+        return;
+      }
+      throw err;
+    }
+    const caption = this.extractPrompt(message.caption);
+    const prompt = caption || incoming.defaultPrompt;
+    const historyText = caption ? `[${incoming.label}] ${caption}` : `[${incoming.label}]`;
+    if (!(await this.checkCooldown(message))) return;
+    await this.respond(message, {
+      prompt,
+      historyUserText: historyText,
+      attachments: [incoming.attachment],
+    });
+  }
+
+  async extractMedia(message: TgMessage): Promise<IncomingMedia> {
+    if (message.photo?.length) {
+      const photo = message.photo[message.photo.length - 1];
+      const data = await this.download(photo.file_id, photo.file_size);
+      return {
+        attachment: { data, mimeType: "image/jpeg" },
+        label: "Gambar",
+        defaultPrompt: "Jelaskan isi gambar ini dengan jelas dan ringkas.",
+      };
+    }
+    if (message.voice) {
+      const voice = message.voice;
+      const data = await this.download(voice.file_id, voice.file_size);
+      return {
+        attachment: { data, mimeType: voice.mime_type || "audio/ogg" },
+        label: "Pesan suara",
+        defaultPrompt: "Transkripsikan pesan suara ini, lalu tanggapi atau jelaskan isinya.",
+      };
+    }
+    const doc = message.document;
+    if (doc) {
+      const mime = (doc.mime_type ?? "").toLowerCase();
+      if (mime.startsWith("image/")) {
+        const data = await this.download(doc.file_id, doc.file_size);
+        return {
+          attachment: { data, mimeType: mime },
+          label: "Gambar",
+          defaultPrompt: "Jelaskan isi gambar ini dengan jelas dan ringkas.",
+        };
+      }
+      if (mime === "application/pdf") {
+        const data = await this.download(doc.file_id, doc.file_size);
+        return {
+          attachment: { data, mimeType: mime },
+          label: "Dokumen PDF",
+          defaultPrompt: "Ringkas dan jelaskan isi dokumen ini dengan jelas.",
+        };
+      }
+    }
+    throw new UserError("Jenis file ini belum didukung. Kirim foto, pesan suara, atau dokumen PDF ya.");
+  }
+
+  private async download(fileId: string, knownSize: number | undefined): Promise<string> {
+    const maxBytes = this.config.maxMediaMb * 1024 * 1024;
+    const tooBig = `File terlalu besar. Maksimal ${this.config.maxMediaMb} MB ya.`;
+    if (knownSize && knownSize > maxBytes) throw new UserError(tooBig);
+
+    let info: { fileSize?: number; filePath?: string };
+    try {
+      info = await this.telegram.getFile(fileId);
+    } catch (err) {
+      if (err instanceof TelegramApiError && err.errorCode === 400) {
+        throw new UserError(
+          "File tidak bisa diunduh (mungkin terlalu besar untuk Bot API Telegram, maksimal 20 MB).",
+        );
+      }
+      console.warn(`[mikasa] Gagal mengambil info file ${fileId}: ${String(err)}`);
+      throw new UserError("Gagal mengunduh file dari Telegram. Coba kirim ulang ya.");
+    }
+    if (info.fileSize && info.fileSize > maxBytes) throw new UserError(tooBig);
+    if (!info.filePath) {
+      throw new UserError("Gagal mengunduh file dari Telegram. Coba kirim ulang ya.");
+    }
+
+    let data: Uint8Array;
+    try {
+      data = await this.telegram.downloadFile(info.filePath);
+    } catch (err) {
+      console.warn(`[mikasa] Gagal mengunduh file ${fileId}: ${String(err)}`);
+      throw new UserError("Gagal mengunduh file dari Telegram. Coba kirim ulang ya.");
+    }
+    if (data.byteLength > maxBytes) throw new UserError(tooBig);
+    if (!data.byteLength) throw new UserError("File kosong atau gagal diunduh.");
+    return bytesToBase64(data);
+  }
+}

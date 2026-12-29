@@ -1,0 +1,184 @@
+// Konfigurasi Worker yang dibaca dari vars/secrets wrangler.
+
+export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image";
+export const DEFAULT_TIMEZONE = "Asia/Jakarta";
+export const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
+export const DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
+
+export const DEFAULT_SYSTEM_PROMPT =
+  "Kamu adalah Mikasa, asisten AI yang ramah, tenang, dan dapat diandalkan di Telegram. " +
+  "Jawab dengan bahasa yang sama seperti pengguna (utamakan Bahasa Indonesia). " +
+  "Berikan jawaban yang jelas, akurat, dan tidak bertele-tele. " +
+  "Gunakan format Markdown sederhana (tebal, daftar, blok kode) hanya bila membantu keterbacaan. " +
+  "Jika tidak yakin atau tidak tahu, katakan terus terang — jangan mengarang fakta. " +
+  "Kamu tidak bisa mengirim file; jika pengguna meminta gambar, sarankan perintah /gambar.";
+
+export type RawEnv = Record<string, unknown>;
+
+const ALLOWED_THINKING_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh"]);
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+export interface BotConfig {
+  telegramBotToken: string;
+  geminiApiKey: string;
+  geminiModel: string;
+  imageModel: string;
+  enableImageGeneration: boolean;
+  imageAdminOnly: boolean;
+  enableGoogleSearch: boolean;
+  systemPrompt: string;
+  timezone: string;
+  maxHistoryMessages: number;
+  maxOutputTokens: number | null;
+  thinkingLevel: string | null;
+  cooldownSeconds: number;
+  requestTimeoutSeconds: number;
+  maxMediaMb: number;
+  telegramApiBase: string;
+  geminiApiBase: string;
+}
+
+function raw(env: RawEnv, key: string): string {
+  const value = env[key];
+  if (value === undefined || value === null) return "";
+  return String(value).trim();
+}
+
+function getStr(env: RawEnv, key: string, fallback: string): string {
+  return raw(env, key) || fallback;
+}
+
+function getBool(env: RawEnv, key: string, fallback: boolean): boolean {
+  const value = raw(env, key).toLowerCase();
+  if (!value) return fallback;
+  if (["1", "true", "yes", "on", "ya"].includes(value)) return true;
+  if (["0", "false", "no", "off", "tidak"].includes(value)) return false;
+  throw new ConfigError(`${key} harus bernilai true/false, bukan ${JSON.stringify(raw(env, key))}.`);
+}
+
+function getInt(
+  env: RawEnv,
+  key: string,
+  fallback: number,
+  opts: { minimum?: number; maximum?: number } = {},
+): number {
+  const value = raw(env, key);
+  if (!value) return fallback;
+  const parsed = Number(value);
+  if (!/^[+-]?\d+$/.test(value) || !Number.isSafeInteger(parsed)) {
+    throw new ConfigError(`${key} harus berupa angka bulat, bukan ${JSON.stringify(value)}.`);
+  }
+  if (opts.minimum !== undefined && parsed < opts.minimum) {
+    throw new ConfigError(`${key} minimal ${opts.minimum} (sekarang ${parsed}).`);
+  }
+  if (opts.maximum !== undefined && parsed > opts.maximum) {
+    throw new ConfigError(`${key} maksimal ${opts.maximum} (sekarang ${parsed}).`);
+  }
+  return parsed;
+}
+
+function getFloat(
+  env: RawEnv,
+  key: string,
+  fallback: number,
+  opts: { minimum?: number; maximum?: number } = {},
+): number {
+  const value = raw(env, key);
+  if (!value) return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw new ConfigError(`${key} harus berupa angka, bukan ${JSON.stringify(value)}.`);
+  }
+  if (opts.minimum !== undefined && parsed < opts.minimum) {
+    throw new ConfigError(`${key} minimal ${opts.minimum} (sekarang ${parsed}).`);
+  }
+  if (opts.maximum !== undefined && parsed > opts.maximum) {
+    throw new ConfigError(`${key} maksimal ${opts.maximum} (sekarang ${parsed}).`);
+  }
+  return parsed;
+}
+
+export function isValidTimezone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadWebhookSecret(env: RawEnv): string {
+  // Telegram mengirim nilai ini di header X-Telegram-Bot-Api-Secret-Token.
+  const secret = raw(env, "TELEGRAM_WEBHOOK_SECRET");
+  if (!secret) {
+    throw new ConfigError(
+      "TELEGRAM_WEBHOOK_SECRET belum diatur. Isi lewat `wrangler secret put TELEGRAM_WEBHOOK_SECRET`.",
+    );
+  }
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+    throw new ConfigError("TELEGRAM_WEBHOOK_SECRET hanya boleh berisi huruf, angka, tanda hubung, dan garis bawah (1-256 karakter).");
+  }
+  return secret;
+}
+
+export function loadConfig(env: RawEnv): BotConfig {
+  const missing: string[] = [];
+  const token = raw(env, "TELEGRAM_BOT_TOKEN");
+  const apiKey = raw(env, "GEMINI_API_KEY") || raw(env, "GOOGLE_API_KEY");
+  if (!token) missing.push("TELEGRAM_BOT_TOKEN");
+  if (!apiKey) missing.push("GEMINI_API_KEY");
+  if (missing.length) {
+    throw new ConfigError(
+      "Variabel berikut belum diatur: " + missing.join(", ") + ". Atur lewat `wrangler secret put` / vars Worker.",
+    );
+  }
+  if (!token.includes(":")) {
+    throw new ConfigError(
+      "TELEGRAM_BOT_TOKEN formatnya tidak valid. Seharusnya seperti 123456789:AA... dari @BotFather.",
+    );
+  }
+
+  const thinkingRaw = raw(env, "THINKING_LEVEL").toLowerCase();
+  if (thinkingRaw && !ALLOWED_THINKING_LEVELS.has(thinkingRaw)) {
+    throw new ConfigError(
+      "THINKING_LEVEL harus salah satu dari: " + [...ALLOWED_THINKING_LEVELS].sort().join(", ") + ".",
+    );
+  }
+
+  const maxOutputTokens = getInt(env, "MAX_OUTPUT_TOKENS", 0, { minimum: 0 });
+  if (maxOutputTokens && maxOutputTokens < 16) {
+    throw new ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default Gemini.");
+  }
+
+  const timezone = getStr(env, "TIMEZONE", DEFAULT_TIMEZONE);
+  if (!isValidTimezone(timezone)) {
+    throw new ConfigError(`TIMEZONE ${JSON.stringify(timezone)} tidak dikenal. Contoh yang benar: Asia/Jakarta.`);
+  }
+
+  return {
+    telegramBotToken: token,
+    geminiApiKey: apiKey,
+    geminiModel: getStr(env, "GEMINI_MODEL", DEFAULT_MODEL),
+    imageModel: getStr(env, "IMAGE_MODEL", DEFAULT_IMAGE_MODEL),
+    enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
+    imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),
+    enableGoogleSearch: getBool(env, "ENABLE_GOOGLE_SEARCH", false),
+    systemPrompt: getStr(env, "SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
+    timezone,
+    maxHistoryMessages: getInt(env, "MAX_HISTORY_MESSAGES", 20, { minimum: 2, maximum: 200 }),
+    maxOutputTokens: maxOutputTokens || null,
+    thinkingLevel: thinkingRaw || null,
+    cooldownSeconds: getFloat(env, "COOLDOWN_SECONDS", 1.5, { minimum: 0, maximum: 120 }),
+    requestTimeoutSeconds: getFloat(env, "REQUEST_TIMEOUT_SECONDS", 120, { minimum: 10, maximum: 900 }),
+    maxMediaMb: getInt(env, "MAX_MEDIA_MB", 15, { minimum: 1, maximum: 20 }),
+    telegramApiBase: getStr(env, "TELEGRAM_API_BASE", DEFAULT_TELEGRAM_API_BASE).replace(/\/+$/, ""),
+    geminiApiBase: getStr(env, "GEMINI_API_BASE", DEFAULT_GEMINI_API_BASE).replace(/\/+$/, ""),
+  };
+}
