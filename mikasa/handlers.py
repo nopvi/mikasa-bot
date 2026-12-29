@@ -1,0 +1,705 @@
+"""Handler Telegram untuk Mikasa Bot."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import html
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+from telegram import BotCommand, InputFile, Message, MessageEntity, Update
+from telegram.constants import ChatAction, ChatMemberStatus, ChatType, ParseMode
+from telegram.error import BadRequest, RetryAfter, TelegramError
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from .config import Config
+from .db import Database
+from .formatting import DEFAULT_CHUNK_LIMIT, html_to_plain, render_chunks
+from .gemini import Attachment, GeminiError, GeminiService
+
+log = logging.getLogger(__name__)
+
+THINKING_TEXT = "⏳ Mikasa sedang berpikir..."
+DRAWING_TEXT = "🎨 Mikasa sedang menggambar..."
+PREVIEW_INTERVAL_SECONDS = 1.2
+CAPTION_LIMIT = 1000
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+
+# ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
+_ANONYMOUS_ADMIN_ID = 1087968824
+
+MODEL_SUGGESTIONS: tuple[tuple[str, str], ...] = (
+    ("gemini-3.5-flash-lite", "cepat & ramah kuota gratis (disarankan)"),
+    ("gemini-3.5-flash", "lebih pintar, kuota gratis lebih terbatas"),
+    ("gemini-3.8-flash", "pintar & stabil, kuota gratis kecil"),
+    ("gemini-helium", "model terbaru, kuota gratis sangat terbatas"),
+)
+
+
+class UserError(Exception):
+    """Kesalahan yang pesannya aman ditampilkan langsung ke pengguna."""
+
+
+@dataclass
+class _IncomingMedia:
+    attachment: Attachment
+    label: str
+    default_prompt: str
+
+
+class MikasaBot:
+    def __init__(self, config: Config, db: Database, gemini: GeminiService):
+        self.config = config
+        self.db = db
+        self.gemini = gemini
+        self.bot_id: int | None = None
+        self.bot_username: str = ""
+        self.started_at = time.time()
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._last_request: dict[int, float] = {}
+
+    # ------------------------------------------------------------- registrasi
+    def register(self, app: Application) -> None:  # type: ignore[type-arg]
+        app.add_handler(CommandHandler("start", self.cmd_start))
+        app.add_handler(CommandHandler(["help", "bantuan"], self.cmd_help))
+        app.add_handler(CommandHandler("reset", self.cmd_reset))
+        app.add_handler(CommandHandler("model", self.cmd_model))
+        app.add_handler(CommandHandler("gambar", self.cmd_gambar))
+        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
+        media_filter = filters.PHOTO | filters.VOICE | filters.Document.IMAGE | filters.Document.PDF
+        app.add_handler(MessageHandler(media_filter & ~filters.COMMAND, self.on_media))
+        app.add_handler(MessageHandler(filters.COMMAND, self.on_unknown_command))
+        app.add_error_handler(self.on_error)
+
+    async def post_init(self, app: Application) -> None:  # type: ignore[type-arg]
+        self.bot_id = app.bot.id
+        self.bot_username = app.bot.username or ""
+        log.info("Bot terhubung sebagai @%s (id=%s)", self.bot_username, self.bot_id)
+        await self._configure_bot_profile(app)
+
+    async def post_shutdown(self, app: Application) -> None:  # type: ignore[type-arg]
+        await self.gemini.aclose()
+        self.db.close()
+        log.info("Mikasa berhenti. Sampai jumpa!")
+
+    async def _configure_bot_profile(self, app: Application) -> None:  # type: ignore[type-arg]
+        commands = [
+            BotCommand("start", "Mulai dan kenalan dengan Mikasa"),
+            BotCommand("help", "Bantuan & daftar perintah"),
+            BotCommand("reset", "Hapus riwayat percakapan di chat ini"),
+            BotCommand("model", "Lihat atau ganti model Gemini"),
+            BotCommand("gambar", "Buat gambar dari deskripsi"),
+        ]
+        steps = (
+            ("nama", app.bot.set_my_name("Mikasa")),
+            (
+                "short description",
+                app.bot.set_my_short_description("Asisten AI bertenaga Gemini — tanya apa saja, kirim foto atau suara."),
+            ),
+            (
+                "description",
+                app.bot.set_my_description(
+                    "Halo! Aku Mikasa, asisten AI bertenaga Gemini. "
+                    "Kirim pertanyaan, foto, pesan suara, atau dokumen PDF dan aku akan bantu jawab. "
+                    "Ketik /help untuk melihat semua perintah."
+                ),
+            ),
+            ("commands", app.bot.set_my_commands(commands)),
+        )
+        for name, coro in steps:
+            try:
+                await coro
+            except TelegramError as exc:
+                log.debug("Gagal mengatur %s bot: %s", name, exc)
+
+    # ---------------------------------------------------------------- helpers
+    def _lock_for(self, chat_id: int) -> asyncio.Lock:
+        lock = self._locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[chat_id] = lock
+        return lock
+
+    def _is_other_bot(self, message: Message) -> bool:
+        user = message.from_user
+        return bool(user and user.is_bot and user.id != _ANONYMOUS_ADMIN_ID)
+
+    def _is_mentioned(self, message: Message) -> bool:
+        username = self.bot_username.lower()
+        if not username:
+            return False
+        mention = "@" + username
+        text = message.text or message.caption or ""
+        entities = list(message.entities or []) + list(message.caption_entities or [])
+        for entity in entities:
+            if entity.type == MessageEntity.MENTION:
+                if text[entity.offset : entity.offset + entity.length].lower() == mention:
+                    return True
+            elif entity.type == MessageEntity.TEXT_MENTION:
+                user = entity.user
+                if user is not None and self.bot_id is not None and user.id == self.bot_id:
+                    return True
+        return mention in text.lower()
+
+    def _is_reply_to_bot(self, message: Message) -> bool:
+        replied = message.reply_to_message
+        if replied is None or replied.from_user is None or self.bot_id is None:
+            return False
+        return replied.from_user.id == self.bot_id
+
+    def _should_respond(self, message: Message) -> bool:
+        if message.chat.type == ChatType.PRIVATE:
+            return True
+        return self._is_mentioned(message) or self._is_reply_to_bot(message)
+
+    def _extract_prompt(self, text: str | None) -> str:
+        """Buang mention @bot dari teks pengguna, sisakan isi pesannya."""
+        if not text:
+            return ""
+        if self.bot_username:
+            text = re.sub(rf"@{re.escape(self.bot_username)}\b", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"[ \t]{2,}", " ", text)
+        return text.strip()
+
+    def _extract_command_prompt(self, text: str) -> str:
+        parts = text.strip().split(None, 1)
+        if len(parts) < 2:
+            return ""
+        prompt = parts[1]
+        if self.bot_username:
+            prompt = re.sub(rf"@{re.escape(self.bot_username)}\b", "", prompt, flags=re.IGNORECASE)
+        return prompt.strip()
+
+    async def _check_cooldown(self, message: Message) -> bool:
+        user = message.from_user
+        if user is None or self.config.cooldown_seconds <= 0:
+            return True
+        now = time.monotonic()
+        last = self._last_request.get(user.id)
+        remaining = self.config.cooldown_seconds - (now - last) if last is not None else 0.0
+        if remaining > 0:
+            if message.chat.type == ChatType.PRIVATE:
+                await message.reply_text(
+                    f"⏳ Tunggu {max(remaining, 0.1):.1f} detik sebelum kirim pesan lagi ya.",
+                    do_quote=True,
+                )
+            return False
+        self._last_request[user.id] = now
+        if len(self._last_request) > 10_000:
+            cutoff = now - 3600
+            self._last_request = {key: value for key, value in self._last_request.items() if value >= cutoff}
+        return True
+
+    async def _is_chat_admin(self, message: Message) -> bool:
+        if message.chat.type == ChatType.PRIVATE:
+            return True
+        if message.sender_chat is not None and message.sender_chat.id == message.chat_id:
+            return True
+        user = message.from_user
+        if user is None:
+            return False
+        try:
+            member = await message.chat.get_member(user.id)
+        except TelegramError as exc:
+            log.debug("Gagal mengecek status admin: %s", exc)
+            return False
+        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+
+    # -------------------------------------------------------- kirim / edit pesan
+    @staticmethod
+    def _is_parse_error(exc: BadRequest) -> bool:
+        msg = str(exc).lower()
+        return (
+            "can't parse entities" in msg
+            or "can't find end tag" in msg
+            or "unsupported start tag" in msg
+            or ("entity" in msg and "parse" in msg)
+        )
+
+    @staticmethod
+    def _retry_seconds(exc: RetryAfter) -> float:
+        retry = exc.retry_after
+        return retry.total_seconds() if hasattr(retry, "total_seconds") else float(retry)
+
+    async def _send_chunk(self, origin: Message, html_chunk: str) -> Message:
+        try:
+            return await origin.reply_text(html_chunk, parse_mode=ParseMode.HTML, do_quote=False)
+        except BadRequest as exc:
+            if self._is_parse_error(exc):
+                log.warning("HTML ditolak Telegram, kirim sebagai teks biasa: %s", exc)
+                return await origin.reply_text(html_to_plain(html_chunk), do_quote=False)
+            raise
+
+    async def _safe_edit(self, target: Message, html_chunk: str) -> bool:
+        """Edit pesan dengan HTML; fallback ke teks biasa. True kalau berhasil."""
+        for attempt in range(2):
+            try:
+                await target.edit_text(html_chunk, parse_mode=ParseMode.HTML)
+                return True
+            except RetryAfter as exc:
+                if attempt == 0:
+                    await asyncio.sleep(self._retry_seconds(exc) + 0.5)
+                    continue
+                return False
+            except BadRequest as exc:
+                msg = str(exc).lower()
+                if "message is not modified" in msg:
+                    return True
+                if self._is_parse_error(exc):
+                    try:
+                        await target.edit_text(html_to_plain(html_chunk))
+                        return True
+                    except TelegramError as plain_exc:
+                        log.debug("Fallback teks biasa juga gagal: %s", plain_exc)
+                        return False
+                if "message can't be edited" in msg or "message to edit not found" in msg:
+                    return False
+                log.warning("Gagal mengedit pesan: %s", exc)
+                return False
+            except TelegramError as exc:
+                log.warning("Gagal mengedit pesan: %s", exc)
+                return False
+        return False
+
+    async def _replace_single(self, target: Message, text: str) -> None:
+        """Ganti isi pesan status dengan teks biasa (dipakai untuk pesan error)."""
+        try:
+            await target.edit_text(text)
+            return
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            log.debug("Gagal mengedit pesan status: %s", exc)
+        except TelegramError as exc:
+            log.debug("Gagal mengedit pesan status: %s", exc)
+        with contextlib.suppress(TelegramError):
+            await target.reply_text(text, do_quote=True)
+
+    async def _finalize_chunks(
+        self, origin: Message, sent: list[Message], shown: list[str], chunks: list[str]
+    ) -> None:
+        for idx, chunk in enumerate(chunks):
+            if idx < len(sent):
+                if shown[idx] == chunk:
+                    continue
+                if await self._safe_edit(sent[idx], chunk):
+                    shown[idx] = chunk
+                else:
+                    try:
+                        sent[idx] = await self._send_chunk(origin, chunk)
+                        shown[idx] = chunk
+                    except TelegramError:
+                        log.exception("Gagal mengirim potongan jawaban #%d", idx)
+            else:
+                new_msg = await self._send_chunk(origin, chunk)
+                sent.append(new_msg)
+                shown.append(chunk)
+
+    # -------------------------------------------------------------- alur jawab
+    async def _respond(
+        self,
+        message: Message,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        prompt: str,
+        history_user_text: str,
+        attachments: list[Attachment] | None = None,
+    ) -> None:
+        chat_id = message.chat_id
+        model = self.db.get_chat_model(chat_id) or self.config.gemini_model
+        history = self.db.get_history(chat_id, self.config.max_history_messages)
+        lock = self._lock_for(chat_id)
+
+        async with lock:
+            with contextlib.suppress(TelegramError):
+                await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+
+            status = await message.reply_text(THINKING_TEXT, do_quote=True)
+            sent: list[Message] = [status]
+            shown: list[str] = [THINKING_TEXT]
+            text = ""
+            last_preview_at = 0.0
+
+            async def refresh_preview() -> None:
+                nonlocal last_preview_at
+                now = time.monotonic()
+                if now - last_preview_at < PREVIEW_INTERVAL_SECONDS or not text.strip():
+                    return
+                chunks = render_chunks(text, DEFAULT_CHUNK_LIMIT)
+                if not chunks:
+                    return
+                last_preview_at = now
+                previous_count = len(sent)
+                while len(sent) < len(chunks):
+                    idx = len(sent)
+                    sent.append(await self._send_chunk(message, chunks[idx]))
+                    shown.append(chunks[idx])
+                editable = min(previous_count, len(chunks))
+                for idx in range(max(0, editable - 2), editable):
+                    if shown[idx] == chunks[idx]:
+                        continue
+                    if await self._safe_edit(sent[idx], chunks[idx]):
+                        shown[idx] = chunks[idx]
+
+            error: GeminiError | None = None
+            try:
+                async for delta in self.gemini.stream_reply(
+                    model=model, history=history, prompt=prompt, attachments=attachments
+                ):
+                    text += delta
+                    await refresh_preview()
+            except GeminiError as exc:
+                error = exc
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # jaring pengaman terakhir
+                log.exception("Kesalahan tak terduga saat streaming jawaban Gemini")
+                error = GeminiError("Terjadi kendala tak terduga saat membuat jawaban. Coba lagi ya.", detail=repr(exc))
+
+            final_text = text.strip()
+
+            if error is not None:
+                log.warning("Gagal mendapatkan jawaban Gemini: %s", error.detail or error.user_message)
+                if not final_text:
+                    await self._replace_single(status, "⚠️ " + error.user_message)
+                    return
+                final_text += f"\n\n**⚠️ Respons terpotong:** {error.user_message}"
+                chunks = render_chunks(final_text, DEFAULT_CHUNK_LIMIT)
+                if chunks:
+                    await self._finalize_chunks(message, sent, shown, chunks)
+                return
+
+            if not final_text:
+                await self._replace_single(status, "⚠️ Mikasa belum bisa menjawab itu. Coba kirim ulang dengan kalimat lain ya.")
+                return
+
+            chunks = render_chunks(final_text, DEFAULT_CHUNK_LIMIT)
+            await self._finalize_chunks(message, sent, shown, chunks)
+            self.db.add_exchange(chat_id, history_user_text, final_text)
+
+    # ---------------------------------------------------------------- commands
+    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        text = (
+            "Halo! 👋 Aku <b>Mikasa</b>, asisten AI bertenaga Gemini.\n\n"
+            "Kirim pertanyaan apa saja dan aku akan menjawab — aku juga bisa membaca gambar, "
+            "pesan suara, dan dokumen PDF.\n\n"
+            "Ketik /help untuk melihat semua yang bisa aku lakukan."
+        )
+        await message.reply_text(text, parse_mode=ParseMode.HTML, do_quote=True)
+
+    async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        mention = f"@{self.bot_username}" if self.bot_username else "aku"
+        lines = [
+            "<b>Yang bisa Mikasa lakukan</b>",
+            "• Ngobrol dan menjawab pertanyaan (ingat konteks percakapan)",
+            "• Memahami foto, pesan suara, dan dokumen PDF — kirim langsung atau reply pesannya",
+            "",
+            "<b>Perintah</b>",
+            "/start — sapa Mikasa",
+            "/help — tampilkan bantuan ini",
+            "/reset — hapus riwayat percakapan di chat ini",
+            "/model — lihat model aktif; /model &lt;nama&gt; untuk mengganti (admin di grup)",
+        ]
+        if self.config.enable_image_generation:
+            lines.append("/gambar &lt;deskripsi&gt; — buat gambar; reply foto + /gambar &lt;instruksi&gt; untuk mengeditnya")
+        else:
+            lines.append("• Fitur gambar sedang dinonaktifkan di bot ini")
+        lines += [
+            "",
+            f"<b>Di grup:</b> mention {mention} atau reply pesan Mikasa supaya aku menjawab.",
+        ]
+        await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, do_quote=True)
+
+    async def cmd_reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        async with self._lock_for(message.chat_id):
+            removed = self.db.clear_history(message.chat_id)
+        if removed:
+            await message.reply_text(
+                "🧹 Riwayat percakapan di chat ini sudah dihapus. Kita mulai dari awal lagi ya!",
+                do_quote=True,
+            )
+        else:
+            await message.reply_text("Belum ada riwayat percakapan di chat ini.", do_quote=True)
+
+    async def cmd_model(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        chat_id = message.chat_id
+        default_model = self.config.gemini_model
+        current = self.db.get_chat_model(chat_id) or default_model
+        args = context.args or []
+
+        if not args:
+            suggestions = "\n".join(
+                f"• <code>{html.escape(name, quote=False)}</code> — {desc}" for name, desc in MODEL_SUGGESTIONS
+            )
+            text = (
+                f"🤖 Model aktif di chat ini: <code>{html.escape(current, quote=False)}</code>\n"
+                f"Default bot: <code>{html.escape(default_model, quote=False)}</code>\n\n"
+                f"<b>Rekomendasi:</b>\n{suggestions}\n\n"
+                "Ganti model: <code>/model &lt;nama-model&gt;</code>\n"
+                "Kembali ke default: <code>/model default</code>"
+            )
+            await message.reply_text(text, parse_mode=ParseMode.HTML, do_quote=True)
+            return
+
+        if not await self._is_chat_admin(message):
+            await message.reply_text("Hanya admin grup yang bisa mengganti model di sini.", do_quote=True)
+            return
+
+        requested = args[0].strip()
+        if requested.lower() in ("default", "reset", "env"):
+            self.db.set_chat_model(chat_id, None)
+            await message.reply_text(f"Model untuk chat ini dikembalikan ke default: {default_model}", do_quote=True)
+            return
+
+        if not MODEL_ID_RE.match(requested):
+            await message.reply_text("Nama model tidak valid. Contoh: /model gemini-3.5-flash-lite", do_quote=True)
+            return
+
+        self.db.set_chat_model(chat_id, requested)
+        await message.reply_text(
+            f"Model untuk chat ini diganti ke: {requested}\n"
+            "Riwayat percakapan tetap tersimpan. Kalau modelnya tidak tersedia untuk API key ini, "
+            "Gemini akan memberi tahu saat kamu mengirim pesan.",
+            do_quote=True,
+        )
+
+    # ------------------------------------------------------------------ gambar
+    async def cmd_gambar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if not self.config.enable_image_generation:
+            await message.reply_text("Fitur gambar sedang dinonaktifkan di bot ini.", do_quote=True)
+            return
+        if (
+            self.config.image_admin_only
+            and message.chat.type != ChatType.PRIVATE
+            and not await self._is_chat_admin(message)
+        ):
+            await message.reply_text("Hanya admin grup yang bisa memakai /gambar di sini.", do_quote=True)
+            return
+
+        prompt = self._extract_command_prompt(message.text or "")
+        reference: Attachment | None = None
+        replied = message.reply_to_message
+        if replied is not None:
+            try:
+                if replied.photo:
+                    photo = replied.photo[-1]
+                    reference = Attachment(
+                        data=await self._download(context, photo.file_id, photo.file_size),
+                        mime_type="image/jpeg",
+                    )
+                elif replied.document and (replied.document.mime_type or "").startswith("image/"):
+                    doc = replied.document
+                    reference = Attachment(
+                        data=await self._download(context, doc.file_id, doc.file_size),
+                        mime_type=doc.mime_type or "image/png",
+                    )
+            except UserError as exc:
+                await message.reply_text(str(exc), do_quote=True)
+                return
+
+        if not prompt:
+            await message.reply_text(
+                "Gunakan: /gambar <deskripsi gambar>\n"
+                "Contoh: /gambar kucing oranye memakai helm astronot, gaya lukisan digital\n"
+                "Bisa juga: reply sebuah foto lalu kirim /gambar <instruksi> untuk mengeditnya.",
+                do_quote=True,
+            )
+            return
+
+        if not await self._check_cooldown(message):
+            return
+
+        placeholder = await message.reply_text(DRAWING_TEXT, do_quote=True)
+        with contextlib.suppress(TelegramError):
+            await context.bot.send_chat_action(chat_id=message.chat_id, action=ChatAction.UPLOAD_PHOTO)
+
+        try:
+            result = await self.gemini.generate_image(prompt=prompt, reference=reference)
+        except GeminiError as exc:
+            log.warning("Gagal membuat gambar: %s", exc.detail or exc.user_message)
+            await self._replace_single(placeholder, "⚠️ " + exc.user_message)
+            return
+
+        caption = (result.text or "").strip() or f"🎨 {prompt}"
+        caption = self._truncate(caption, CAPTION_LIMIT)
+        photo = InputFile(result.image, filename="mikasa." + self._extension_for(result.mime_type))
+        try:
+            await message.reply_photo(photo=photo, caption=caption, do_quote=True)
+        except TelegramError:
+            log.exception("Gagal mengirim gambar ke Telegram")
+            await self._replace_single(placeholder, "⚠️ Gambar berhasil dibuat, tapi gagal dikirim ke Telegram. Coba lagi ya.")
+            return
+
+        with contextlib.suppress(TelegramError):
+            await placeholder.delete()
+        self.db.add_exchange(
+            message.chat_id,
+            f"[Minta gambar] {prompt}",
+            f"[Mikasa membuat gambar] {caption}",
+        )
+
+    @staticmethod
+    def _extension_for(mime_type: str) -> str:
+        mapping = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/jpg": "jpg",
+            "image/webp": "webp",
+            "image/gif": "gif",
+        }
+        return mapping.get((mime_type or "").lower(), "png")
+
+    @staticmethod
+    def _truncate(text: str, limit: int) -> str:
+        if len(text) <= limit:
+            return text
+        return text[: limit - 1].rstrip() + "…"
+
+    # ------------------------------------------------------------------- teks
+    async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None or not message.text:
+            return
+        if self._is_other_bot(message) or not self._should_respond(message):
+            return
+        prompt = self._extract_prompt(message.text)
+        if not prompt:
+            await message.reply_text("Iya, ada yang bisa Mikasa bantu? 😊", do_quote=True)
+            return
+        if not await self._check_cooldown(message):
+            return
+        await self._respond(message, context, prompt=prompt, history_user_text=prompt)
+
+    async def on_unknown_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if message.chat.type != ChatType.PRIVATE and not self._should_respond(message):
+            return
+        await message.reply_text("Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.", do_quote=True)
+
+    # ------------------------------------------------------------------ media
+    async def on_media(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if self._is_other_bot(message) or not self._should_respond(message):
+            return
+        try:
+            incoming = await self._extract_media(context, message)
+        except UserError as exc:
+            await message.reply_text(str(exc), do_quote=True)
+            return
+        caption = self._extract_prompt(message.caption)
+        prompt = caption or incoming.default_prompt
+        history_text = f"[{incoming.label}] {caption}".strip() if caption else f"[{incoming.label}]"
+        if not await self._check_cooldown(message):
+            return
+        await self._respond(
+            message,
+            context,
+            prompt=prompt,
+            history_user_text=history_text,
+            attachments=[incoming.attachment],
+        )
+
+    async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        err = context.error
+        if err is not None:
+            log.error(
+                "Kesalahan tak tertangani saat memproses update: %s",
+                err,
+                exc_info=(type(err), err, err.__traceback__),
+            )
+        else:
+            log.error("Kesalahan tak tertangani tanpa detail.")
+        message = update.effective_message if isinstance(update, Update) else None
+        if message is not None:
+            with contextlib.suppress(TelegramError):
+                await message.reply_text("Maaf, terjadi kesalahan tak terduga. Coba lagi beberapa saat lagi ya.")
+
+    async def _extract_media(self, context: ContextTypes.DEFAULT_TYPE, message: Message) -> _IncomingMedia:
+        if message.photo:
+            photo = message.photo[-1]
+            data = await self._download(context, photo.file_id, photo.file_size)
+            return _IncomingMedia(
+                Attachment(data=data, mime_type="image/jpeg"),
+                "Gambar",
+                "Jelaskan isi gambar ini dengan jelas dan ringkas.",
+            )
+        if message.voice:
+            voice = message.voice
+            data = await self._download(context, voice.file_id, voice.file_size)
+            return _IncomingMedia(
+                Attachment(data=data, mime_type=voice.mime_type or "audio/ogg"),
+                "Pesan suara",
+                "Transkripsikan pesan suara ini, lalu tanggapi atau jelaskan isinya.",
+            )
+        doc = message.document
+        if doc is not None:
+            mime = (doc.mime_type or "").lower()
+            if mime.startswith("image/"):
+                data = await self._download(context, doc.file_id, doc.file_size)
+                return _IncomingMedia(
+                    Attachment(data=data, mime_type=mime),
+                    "Gambar",
+                    "Jelaskan isi gambar ini dengan jelas dan ringkas.",
+                )
+            if mime == "application/pdf":
+                data = await self._download(context, doc.file_id, doc.file_size)
+                return _IncomingMedia(
+                    Attachment(data=data, mime_type=mime),
+                    "Dokumen PDF",
+                    "Ringkas dan jelaskan isi dokumen ini dengan jelas.",
+                )
+        raise UserError("Jenis file ini belum didukung. Kirim foto, pesan suara, atau dokumen PDF ya.")
+
+    async def _download(self, context: ContextTypes.DEFAULT_TYPE, file_id: str, known_size: int | None) -> bytes:
+        max_bytes = self.config.max_media_mb * 1024 * 1024
+        too_big = f"File terlalu besar. Maksimal {self.config.max_media_mb} MB ya."
+        if known_size and known_size > max_bytes:
+            raise UserError(too_big)
+        try:
+            tg_file = await context.bot.get_file(file_id)
+        except BadRequest as exc:
+            raise UserError(
+                "File tidak bisa diunduh (mungkin terlalu besar untuk Bot API Telegram, maksimal 20 MB)."
+            ) from exc
+        except TelegramError as exc:
+            log.warning("Gagal mengambil info file %s: %s", file_id, exc)
+            raise UserError("Gagal mengunduh file dari Telegram. Coba kirim ulang ya.") from exc
+        if tg_file.file_size and tg_file.file_size > max_bytes:
+            raise UserError(too_big)
+        try:
+            data = bytes(await tg_file.download_as_bytearray())
+        except TelegramError as exc:
+            raise UserError("Gagal mengunduh file dari Telegram. Coba kirim ulang ya.") from exc
+        if len(data) > max_bytes:
+            raise UserError(too_big)
+        if not data:
+            raise UserError("File kosong atau gagal diunduh.")
+        return data

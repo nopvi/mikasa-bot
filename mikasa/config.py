@@ -1,0 +1,192 @@
+"""Konfigurasi Mikasa Bot yang dibaca dari environment / file .env."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
+DEFAULT_TIMEZONE = "Asia/Jakarta"
+
+DEFAULT_SYSTEM_PROMPT = (
+    "Kamu adalah Mikasa, asisten AI yang ramah, tenang, dan dapat diandalkan di Telegram. "
+    "Jawab dengan bahasa yang sama seperti pengguna (utamakan Bahasa Indonesia). "
+    "Berikan jawaban yang jelas, akurat, dan tidak bertele-tele. "
+    "Gunakan format Markdown sederhana (tebal, daftar, blok kode) hanya bila membantu keterbacaan. "
+    "Jika tidak yakin atau tidak tahu, katakan terus terang — jangan mengarang fakta. "
+    "Kamu tidak bisa mengirim file; jika pengguna meminta gambar, sarankan perintah /gambar."
+)
+
+_ALLOWED_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+_ALLOWED_THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
+
+
+class ConfigError(RuntimeError):
+    """Konfigurasi belum lengkap atau tidak valid."""
+
+
+def _raw(env: Mapping[str, str], key: str) -> str:
+    return (env.get(key) or "").strip()
+
+
+def _get_str(env: Mapping[str, str], key: str, default: str) -> str:
+    return _raw(env, key) or default
+
+
+def _get_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
+    raw = _raw(env, key).lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on", "ya"}:
+        return True
+    if raw in {"0", "false", "no", "off", "tidak"}:
+        return False
+    raise ConfigError(f"{key} harus bernilai true/false, bukan {raw!r}.")
+
+
+def _get_int(
+    env: Mapping[str, str],
+    key: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    raw = _raw(env, key)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{key} harus berupa angka bulat, bukan {raw!r}.") from exc
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{key} minimal {minimum} (sekarang {value}).")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{key} maksimal {maximum} (sekarang {value}).")
+    return value
+
+
+def _get_float(
+    env: Mapping[str, str],
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    raw = _raw(env, key)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{key} harus berupa angka, bukan {raw!r}.") from exc
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{key} minimal {minimum} (sekarang {value}).")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{key} maksimal {maximum} (sekarang {value}).")
+    return value
+
+
+@dataclass(frozen=True)
+class Config:
+    telegram_bot_token: str
+    gemini_api_key: str
+    gemini_model: str = DEFAULT_MODEL
+    image_model: str = DEFAULT_IMAGE_MODEL
+    enable_image_generation: bool = True
+    image_admin_only: bool = True
+    enable_google_search: bool = False
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    timezone: str = DEFAULT_TIMEZONE
+    max_history_messages: int = 20
+    max_output_tokens: int | None = None
+    thinking_level: str | None = None
+    max_concurrent_requests: int = 4
+    cooldown_seconds: float = 1.5
+    request_timeout_seconds: float = 120.0
+    max_media_mb: int = 15
+    db_path: Path = BASE_DIR / "data" / "mikasa.db"
+    log_level: str = "INFO"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
+        """Bangun Config dari mapping environment (default: os.environ + .env)."""
+        if env is None:
+            load_dotenv(BASE_DIR / ".env")
+            env = os.environ
+
+        missing: list[str] = []
+        token = _raw(env, "TELEGRAM_BOT_TOKEN")
+        api_key = _raw(env, "GEMINI_API_KEY") or _raw(env, "GOOGLE_API_KEY")
+        if not token:
+            missing.append("TELEGRAM_BOT_TOKEN")
+        if not api_key:
+            missing.append("GEMINI_API_KEY")
+        if missing:
+            raise ConfigError(
+                "Variabel berikut belum diatur: "
+                + ", ".join(missing)
+                + ". Salin .env.example menjadi .env lalu isi nilainya."
+            )
+        if ":" not in token:
+            raise ConfigError(
+                "TELEGRAM_BOT_TOKEN formatnya tidak valid. "
+                "Seharusnya seperti 123456789:AA... dari @BotFather."
+            )
+
+        thinking_raw = _raw(env, "THINKING_LEVEL").lower()
+        if thinking_raw and thinking_raw not in _ALLOWED_THINKING_LEVELS:
+            raise ConfigError(
+                "THINKING_LEVEL harus salah satu dari: "
+                + ", ".join(sorted(_ALLOWED_THINKING_LEVELS))
+                + "."
+            )
+
+        max_output_tokens = _get_int(env, "MAX_OUTPUT_TOKENS", 0, minimum=0)
+        if max_output_tokens and max_output_tokens < 16:
+            raise ConfigError("MAX_OUTPUT_TOKENS minimal 16, atau isi 0 untuk memakai default Gemini.")
+
+        timezone = _get_str(env, "TIMEZONE", DEFAULT_TIMEZONE)
+        try:
+            ZoneInfo(timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ConfigError(f"TIMEZONE {timezone!r} tidak dikenal. Contoh yang benar: Asia/Jakarta.") from exc
+
+        log_level = _get_str(env, "LOG_LEVEL", "INFO").upper()
+        if log_level not in _ALLOWED_LOG_LEVELS:
+            raise ConfigError("LOG_LEVEL harus salah satu dari: " + ", ".join(sorted(_ALLOWED_LOG_LEVELS)) + ".")
+
+        db_raw = _get_str(env, "DB_PATH", "data/mikasa.db")
+        db_path = Path(db_raw).expanduser()
+        if not db_path.is_absolute():
+            db_path = BASE_DIR / db_path
+
+        return cls(
+            telegram_bot_token=token,
+            gemini_api_key=api_key,
+            gemini_model=_get_str(env, "GEMINI_MODEL", DEFAULT_MODEL),
+            image_model=_get_str(env, "IMAGE_MODEL", DEFAULT_IMAGE_MODEL),
+            enable_image_generation=_get_bool(env, "ENABLE_IMAGE_GENERATION", True),
+            image_admin_only=_get_bool(env, "IMAGE_ADMIN_ONLY", True),
+            enable_google_search=_get_bool(env, "ENABLE_GOOGLE_SEARCH", False),
+            system_prompt=_get_str(env, "SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
+            timezone=timezone,
+            max_history_messages=_get_int(env, "MAX_HISTORY_MESSAGES", 20, minimum=2, maximum=200),
+            max_output_tokens=max_output_tokens or None,
+            thinking_level=thinking_raw or None,
+            max_concurrent_requests=_get_int(env, "MAX_CONCURRENT_REQUESTS", 4, minimum=1, maximum=64),
+            cooldown_seconds=_get_float(env, "COOLDOWN_SECONDS", 1.5, minimum=0.0, maximum=120.0),
+            request_timeout_seconds=_get_float(env, "REQUEST_TIMEOUT_SECONDS", 120.0, minimum=10.0, maximum=900.0),
+            max_media_mb=_get_int(env, "MAX_MEDIA_MB", 15, minimum=1, maximum=20),
+            db_path=db_path,
+            log_level=log_level,
+        )
