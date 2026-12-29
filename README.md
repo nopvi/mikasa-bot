@@ -170,7 +170,7 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
 | `MAX_MEDIA_MB` | `15` | Ukuran maksimal media yang diunduh (maks 20 MB). Di Worker, media di-base64 di memori Durable Object; turunkan bila perlu. |
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
-| `SYSTEM_PROMPT` | _(persona Mikasa)_ | Opsional; timpa instruksi sistem/persona. |
+| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman)_ | Opsional; timpa instruksi sistem/persona. |
 | `TELEGRAM_API_BASE` / `GEMINI_API_BASE` | endpoint resmi | Opsional, untuk pengujian/proxy. |
 
 `MAX_CONCURRENT_REQUESTS`, `DB_PATH`, dan `LOG_LEVEL` hanya untuk versi Python; Worker memproses update per chat secara berurutan di Durable Object.
@@ -247,7 +247,7 @@ Contoh:
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
 | `DB_PATH` | `data/mikasa.db` | Lokasi database SQLite riwayat chat. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`. |
-| `SYSTEM_PROMPT` | _(persona Mikasa)_ | Instruksi sistem/persona; kosongkan untuk default. |
+| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman)_ | Instruksi sistem/persona; kosongkan untuk default. |
 
 Untuk mengubah persona, contoh:
 

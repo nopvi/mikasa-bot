@@ -22,6 +22,8 @@ describe("loadConfig", () => {
     expect(config.imageAdminOnly).toBe(true);
     expect(config.enableGoogleSearch).toBe(false);
     expect(config.systemPrompt).toBe(DEFAULT_SYSTEM_PROMPT);
+    expect(config.systemPrompt).toContain("Mikasa Ackerman");
+    expect(config.systemPrompt).toContain("singkat");
     expect(config.timezone).toBe(DEFAULT_TIMEZONE);
     expect(config.maxHistoryMessages).toBe(20);
     expect(config.maxOutputTokens).toBeNull();

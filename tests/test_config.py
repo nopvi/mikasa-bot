@@ -34,6 +34,8 @@ def test_minimal_config_defaults():
     assert config.image_admin_only is True
     assert config.enable_google_search is False
     assert config.system_prompt == DEFAULT_SYSTEM_PROMPT
+    assert "Mikasa Ackerman" in config.system_prompt
+    assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
     assert config.max_history_messages == 20
     assert config.max_output_tokens is None
