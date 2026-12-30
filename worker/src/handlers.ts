@@ -231,8 +231,9 @@ export class MikasaBot {
   private senderPrompt(message: TgMessage, prompt: string): string {
     if (!this.isOwnerSender(message)) return prompt;
     return (
-      `[Pemilik bot @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
-      `suka bercanda; jangan kasar] ${prompt}`
+      `[Pengirim: @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
+      `suka bercanda; sapa "Halo sayang" dan panggil "sayang"; ` +
+      `jangan sebut pemilik; jangan kasar] ${prompt}`
     );
   }
 

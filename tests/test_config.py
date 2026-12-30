@@ -53,7 +53,9 @@ def test_minimal_config_defaults():
     assert "@AnothernopV" in config.system_prompt
     assert "nimbrung" in config.system_prompt
     assert "suka bercanda" in config.system_prompt
-    assert "Pemilik bot" in config.system_prompt
+    assert "Pengirim: @AnothernopV" in config.system_prompt
+    assert "Halo sayang" in config.system_prompt
+    assert "Pemilik bot" not in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
     assert config.max_history_messages == 20

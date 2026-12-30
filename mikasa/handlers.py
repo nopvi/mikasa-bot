@@ -181,8 +181,9 @@ class MikasaBot:
     def _sender_prompt(self, message: Message, prompt: str) -> str:
         if self._is_owner_sender(message):
             return (
-                f"[Pemilik bot @{_OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, "
-                f"suka bercanda; jangan kasar] {prompt}"
+                f'[Pengirim: @{_OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, '
+                f'suka bercanda; sapa "Halo sayang" dan panggil "sayang"; '
+                f"jangan sebut pemilik; jangan kasar] {prompt}"
             )
         return prompt
 
