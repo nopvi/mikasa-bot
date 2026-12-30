@@ -23,7 +23,7 @@ describe("loadConfig", () => {
     expect(config.nvidiaApiKey).toBe("");
     expect(config.nvidiaModel).toBe(DEFAULT_NVIDIA_MODEL);
     expect(config.nvidiaFallbackModels).toEqual(DEFAULT_NVIDIA_FALLBACK_MODELS);
-    expect(config.nvidiaTimeoutSeconds).toBe(30);
+    expect(config.nvidiaTimeoutSeconds).toBe(90);
     expect(config.enableWebSearch).toBe(true);
     expect(config.enableImageGeneration).toBe(true);
     expect(config.imageAdminOnly).toBe(true);

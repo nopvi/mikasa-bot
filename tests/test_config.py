@@ -36,7 +36,7 @@ def test_minimal_config_defaults():
     assert config.nvidia_model == DEFAULT_NVIDIA_MODEL
     assert config.nvidia_fallback_models == DEFAULT_NVIDIA_FALLBACK_MODELS
     assert config.nvidia_api_base == "https://integrate.api.nvidia.com"
-    assert config.nvidia_timeout_seconds == 30.0
+    assert config.nvidia_timeout_seconds == 90.0
     assert config.enable_web_search is True
     assert config.enable_image_generation is True
     assert config.image_admin_only is True

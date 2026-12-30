@@ -317,6 +317,78 @@ describe("NvidiaClient.streamReply", () => {
     ).toBe("empty");
   });
 
+  it("uses an idle timeout so long streaming responses are not cut off", async () => {
+    const encoder = new TextEncoder();
+    const streamingFetch = (chunks: string[], gapMs: number, stallAfter?: number): typeof fetch => {
+      return async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let index = 0;
+            let stopped = false;
+            const abort = (): void => {
+              if (stopped) return;
+              stopped = true;
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              controller.error(err);
+            };
+            if (init?.signal?.aborted) {
+              abort();
+              return;
+            }
+            init?.signal?.addEventListener("abort", abort, { once: true });
+            const push = (): void => {
+              if (stopped || index >= chunks.length) return;
+              controller.enqueue(encoder.encode(chunks[index]));
+              index += 1;
+              if (index === chunks.length) {
+                controller.close();
+                return;
+              }
+              if (stallAfter !== undefined && index >= stallAfter) return;
+              setTimeout(push, gapMs);
+            };
+            push();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+      };
+    };
+
+    const config = makeNvidiaConfig({ nvidiaTimeoutSeconds: 0.15 });
+    const pieces = [
+      event({ choices: [{ delta: { content: "Halo " } }] }),
+      event({ choices: [{ delta: { content: "dari " } }] }),
+      event({ choices: [{ delta: { content: "NVIDIA" } }] }),
+      event({ choices: [{ delta: { content: "!" }, finish_reason: "stop" }] }),
+      DONE,
+    ];
+
+    // Total streaming (~240 ms) lebih lama dari batas (150 ms), tetapi tiap jeda hanya 60 ms.
+    const streamingClient = new NvidiaClient(config, { fetchImpl: streamingFetch(pieces, 60) });
+    expect(
+      await collect(streamingClient.streamReply({ model: config.nvidiaModel, history: [], prompt: "Hai" })),
+    ).toBe("Halo dari NVIDIA!");
+
+    // Jika data berhenti lebih lama dari batas, tetap dianggap timeout.
+    const stallClient = new NvidiaClient(config, {
+      fetchImpl: streamingFetch(pieces, 60, 1),
+    });
+    const received: string[] = [];
+    await expect(
+      (async () => {
+        for await (const piece of stallClient.streamReply({
+          model: config.nvidiaModel,
+          history: [],
+          prompt: "Hai",
+        })) {
+          received.push(piece);
+        }
+      })(),
+    ).rejects.toMatchObject({ kind: "timeout" });
+    expect(received).toEqual(["Halo "]);
+  });
+
   it("propagates an in-stream error event before any content", async () => {
     const client = new NvidiaClient(makeNvidiaConfig(), {
       fetchImpl: async () =>

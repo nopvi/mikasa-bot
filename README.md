@@ -167,7 +167,7 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language) untuk ngobrol + akses web. |
 | `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan (khusus teks, dipisah koma). |
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA (opsional). |
-| `NVIDIA_TIMEOUT_SECONDS` | `30` | Batas waktu satu permintaan ke NVIDIA (5–600 detik). |
+| `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `ENABLE_WEB_SEARCH` | `true` | Izinkan model NVIDIA memakai `web_search` + `baca_url`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
@@ -244,7 +244,7 @@ Contoh:
 | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language). |
 | `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan khusus teks (dipisah koma; alias tunggal `NVIDIA_FALLBACK_MODEL`). |
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA. |
-| `NVIDIA_TIMEOUT_SECONDS` | `30` | Batas waktu satu permintaan ke NVIDIA (5–600 detik). |
+| `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `ENABLE_WEB_SEARCH` | `true` | Izinkan model NVIDIA memakai `web_search` + `baca_url`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
@@ -357,7 +357,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (200 tes)
+npm run check     # tsc --noEmit + vitest (201 tes)
 ```
 
 Dependensi utama yang dipakai:

@@ -175,13 +175,24 @@ export class NvidiaClient implements GeminiApi {
     return this.config.enableWebSearch ? `${base}\n\n${WEB_INSTRUCTION}` : base;
   }
 
-  private timeoutController(): { controller: AbortController; timer: ReturnType<typeof setTimeout> } {
+  // Batas waktu jeda (bukan total): timer di-reset setiap potongan data masuk,
+  // supaya jawaban panjang yang terus mengalir tidak dipotong di tengah jalan.
+  private idleTimeout(): { controller: AbortController; bump: () => void; clear: () => void } {
     const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(),
-      Math.max(1000, this.config.nvidiaTimeoutSeconds * 1000),
-    );
-    return { controller, timer };
+    const delayMs = Math.max(1, this.config.nvidiaTimeoutSeconds * 1000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const bump = (): void => {
+      clear();
+      timer = setTimeout(() => controller.abort(), delayMs);
+    };
+    bump();
+    return { controller, bump, clear };
   }
 
   private async buildLinkContext(prompt: string): Promise<string> {
@@ -387,7 +398,7 @@ export class NvidiaClient implements GeminiApi {
       body.tool_choice = toolChoice;
     }
 
-    const { controller, timer } = this.timeoutController();
+    const { controller, bump, clear } = this.idleTimeout();
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.config.nvidiaApiBase}/v1/chat/completions`, {
@@ -401,7 +412,7 @@ export class NvidiaClient implements GeminiApi {
         signal: controller.signal,
       });
     } catch (exc) {
-      clearTimeout(timer);
+      clear();
       throw this.translateException(exc, model);
     }
 
@@ -412,10 +423,11 @@ export class NvidiaClient implements GeminiApi {
       } catch {
         // Abaikan.
       }
-      clearTimeout(timer);
+      clear();
       const info = extractErrorInfo(raw);
       throw this.translateHttpError(response.status, info.status, info.message, model);
     }
+    bump();
 
     let content = "";
     let finishReason = "";
@@ -481,6 +493,7 @@ export class NvidiaClient implements GeminiApi {
 
       if (!response.body) {
         const text = await response.text();
+        bump();
         for (const event of text.split(/\r?\n\r?\n/)) {
           const { texts, done } = handleEvent(event);
           for (const piece of texts) yield piece;
@@ -495,6 +508,7 @@ export class NvidiaClient implements GeminiApi {
         try {
           outer: while (true) {
             const { value, done } = await reader.read();
+            bump();
             if (done) {
               finished = true;
               break;
@@ -532,7 +546,7 @@ export class NvidiaClient implements GeminiApi {
       if (exc instanceof NvidiaError) throw exc;
       throw this.translateException(exc, model);
     } finally {
-      clearTimeout(timer);
+      clear();
     }
 
     const calls = [...toolCalls.entries()]

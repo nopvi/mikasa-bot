@@ -207,7 +207,7 @@ export function loadConfig(env: RawEnv): BotConfig {
     nvidiaModel,
     nvidiaFallbackModels: [...new Set(nvidiaFallbackModels)],
     nvidiaApiBase: getStr(env, "NVIDIA_API_BASE", DEFAULT_NVIDIA_API_BASE).replace(/\/+$/, ""),
-    nvidiaTimeoutSeconds: getFloat(env, "NVIDIA_TIMEOUT_SECONDS", 30, { minimum: 5, maximum: 600 }),
+    nvidiaTimeoutSeconds: getFloat(env, "NVIDIA_TIMEOUT_SECONDS", 90, { minimum: 5, maximum: 600 }),
     enableWebSearch: getBool(env, "ENABLE_WEB_SEARCH", true),
     enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
     imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),
