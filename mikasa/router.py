@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from .agnes import AgnesService
 from .config import Config
 from .gemini import Attachment, GeminiError, GeminiService, ImageResult
-from .nvidia import NvidiaService
+from .nvidia import NvidiaError, NvidiaService
 
 log = logging.getLogger(__name__)
 
@@ -70,8 +70,9 @@ class ModelRouter:
             )
 
         last_error: GeminiError | None = None
-        for index, candidate in enumerate(eligible):
-            next_candidate = eligible[index + 1] if index + 1 < len(eligible) else None
+        index = 0
+        while index < len(eligible):
+            candidate = eligible[index]
             emitted = False
             try:
                 async for piece in candidate.client.stream_reply(
@@ -93,8 +94,25 @@ class ModelRouter:
                     detail=str(exc),
                 )
             last_error = normalized
-            if emitted or next_candidate is None:
+            if emitted:
                 raise normalized
+            next_index = index + 1
+            # Timeout/network/auth biasanya berlaku untuk seluruh penyedia;
+            # langsung lompat ke penyedia berikutnya (Gemini) daripada
+            # menunggu beberapa timeout beruntun.
+            if isinstance(normalized, NvidiaError) and normalized.kind in {
+                "timeout",
+                "network",
+                "auth",
+            }:
+                while (
+                    next_index < len(eligible)
+                    and eligible[next_index].provider == candidate.provider
+                ):
+                    next_index += 1
+            if next_index >= len(eligible):
+                raise normalized
+            next_candidate = eligible[next_index]
             log.warning(
                 "%s:%s gagal sebelum ada jawaban (%s); mencoba %s:%s",
                 candidate.provider,
@@ -103,6 +121,7 @@ class ModelRouter:
                 next_candidate.provider,
                 next_candidate.model,
             )
+            index = next_index
         raise last_error or GeminiError(
             "Tidak ada model yang bisa memberi jawaban. Coba lagi beberapa saat lagi ya."
         )

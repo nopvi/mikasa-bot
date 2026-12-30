@@ -9,6 +9,7 @@ from mikasa.config import (
     DEFAULT_AGNES_API_BASE,
     DEFAULT_AGNES_FALLBACK_MODELS,
     DEFAULT_AGNES_MODEL,
+    DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_MODEL,
     DEFAULT_NVIDIA_FALLBACK_MODELS,
@@ -47,6 +48,7 @@ def test_minimal_config_defaults():
     assert config.agnes_api_base == DEFAULT_AGNES_API_BASE
     assert config.agnes_timeout_seconds == 90.0
     assert config.agnes_enable_thinking is False
+    assert config.first_response_timeout_seconds == DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS
     assert config.enable_web_search is True
     assert config.enable_image_generation is True
     assert config.image_admin_only is True
@@ -116,6 +118,7 @@ def test_custom_values_parsed():
             AGNES_API_BASE="https://agnes.test/",
             AGNES_TIMEOUT_SECONDS="25",
             AGNES_ENABLE_THINKING="true",
+            FIRST_RESPONSE_TIMEOUT_SECONDS="15",
             ENABLE_WEB_SEARCH="false",
             ENABLE_IMAGE_GENERATION="false",
             IMAGE_ADMIN_ONLY="false",
@@ -146,6 +149,7 @@ def test_custom_values_parsed():
     assert config.agnes_api_base == "https://agnes.test"
     assert config.agnes_timeout_seconds == 25.0
     assert config.agnes_enable_thinking is True
+    assert config.first_response_timeout_seconds == 15.0
     assert config.enable_web_search is False
     assert config.enable_image_generation is False
     assert config.image_admin_only is False
@@ -185,6 +189,7 @@ def test_relative_db_path_resolved_against_base_dir():
         ("MAX_CONCURRENT_REQUESTS", "0", "minimal 1"),
         ("NVIDIA_TIMEOUT_SECONDS", "1", "minimal 5"),
         ("AGNES_TIMEOUT_SECONDS", "1", "minimal 5"),
+        ("FIRST_RESPONSE_TIMEOUT_SECONDS", "1", "minimal 5"),
         ("AGNES_ENABLE_THINKING", "mungkin", "true/false"),
         ("ENABLE_WEB_SEARCH", "mungkin", "true/false"),
     ],

@@ -115,6 +115,28 @@ async def test_router_tries_candidates_in_order_while_no_text_emitted(caplog):
     assert "nvidia:nvidia/utama" in caplog.text
 
 
+async def test_router_skips_remaining_models_of_provider_after_timeout(caplog):
+    primary = FakeClient(error=NvidiaError("timeout", "timeout"))
+    fallback = FakeClient(error=NvidiaError("server sibuk", "server"))
+    gemini = FakeClient(chunks=["Dari Gemini"])
+    router = ModelRouter(
+        [
+            candidate("nvidia", "nvidia/utama", primary),
+            candidate("nvidia", "nvidia/fallback", fallback),
+            candidate("gemini", "gemini-3.5-flash-lite", gemini),
+        ],
+        FakeClient(),
+    )
+    with caplog.at_level(logging.WARNING, logger="mikasa.router"):
+        text = await collect(router.stream_reply(model="x", history=[], prompt="Halo"))
+
+    assert text == "Dari Gemini"
+    assert len(primary.calls) == 1
+    assert fallback.calls == []
+    assert len(gemini.calls) == 1
+    assert "mencoba gemini" in caplog.text
+
+
 async def test_router_stops_trying_candidates_after_text_emitted():
     partial = FakeClient(chunks=["Sebagian "], error=GeminiError("putus"))
     next_client = FakeClient(chunks=["Tidak dipakai"])

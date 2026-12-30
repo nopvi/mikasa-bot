@@ -14,6 +14,7 @@ export const DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com";
 export const DEFAULT_AGNES_MODEL = "agnes-3.0-flash";
 export const DEFAULT_AGNES_FALLBACK_MODELS = ["agnes-2.5-flash"];
 export const DEFAULT_AGNES_API_BASE = "https://apihub.agnes-ai.com";
+export const DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS = 20;
 
 export const DEFAULT_SYSTEM_PROMPT =
   "Kamu adalah Mikasa, asisten AI di Telegram dengan gaya bicara Mikasa Ackerman dari Attack on Titan mode kasar: " +
@@ -65,6 +66,7 @@ export interface BotConfig {
   agnesApiBase: string;
   agnesTimeoutSeconds: number;
   agnesEnableThinking: boolean;
+  firstResponseTimeoutSeconds: number;
   enableWebSearch: boolean;
   enableImageGeneration: boolean;
   imageAdminOnly: boolean;
@@ -237,6 +239,10 @@ export function loadConfig(env: RawEnv): BotConfig {
     agnesApiBase: getStr(env, "AGNES_API_BASE", DEFAULT_AGNES_API_BASE).replace(/\/+$/, ""),
     agnesTimeoutSeconds: getFloat(env, "AGNES_TIMEOUT_SECONDS", 90, { minimum: 5, maximum: 600 }),
     agnesEnableThinking: getBool(env, "AGNES_ENABLE_THINKING", false),
+    firstResponseTimeoutSeconds: getFloat(env, "FIRST_RESPONSE_TIMEOUT_SECONDS", DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS, {
+      minimum: 5,
+      maximum: 600,
+    }),
     enableWebSearch: getBool(env, "ENABLE_WEB_SEARCH", true),
     enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
     imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),

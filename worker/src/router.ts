@@ -4,7 +4,7 @@
 import { AgnesClient } from "./agnes";
 import type { BotConfig } from "./config";
 import { GeminiClient, GeminiError, type Attachment, type GeminiApi, type ImageResult, type StreamReplyOptions } from "./gemini";
-import { NvidiaClient } from "./nvidia";
+import { NvidiaClient, NvidiaError } from "./nvidia";
 
 export interface ModelCandidate {
   provider: "agnes" | "nvidia" | "gemini";
@@ -33,9 +33,8 @@ export class ModelRouter implements GeminiApi {
     }
 
     let lastError: GeminiError | null = null;
-    for (let index = 0; index < eligible.length; index += 1) {
+    for (let index = 0; index < eligible.length; ) {
       const candidate = eligible[index];
-      const next = eligible[index + 1];
       let emitted = false;
       try {
         for await (const piece of candidate.client.streamReply({
@@ -56,11 +55,27 @@ export class ModelRouter implements GeminiApi {
                 String(err),
               );
         lastError = normalized;
-        if (emitted || !next) throw normalized;
+        if (emitted) throw normalized;
+
+        let nextIndex = index + 1;
+        // Timeout/network/auth biasanya berlaku untuk seluruh penyedia, bukan
+        // satu model saja; langsung lompat ke penyedia berikutnya (Gemini)
+        // daripada menunggu beberapa timeout beruntun.
+        const skipProvider =
+          normalized instanceof NvidiaError &&
+          (normalized.kind === "timeout" || normalized.kind === "network" || normalized.kind === "auth");
+        if (skipProvider) {
+          while (nextIndex < eligible.length && eligible[nextIndex].provider === candidate.provider) {
+            nextIndex += 1;
+          }
+        }
+        if (nextIndex >= eligible.length) throw normalized;
+        const next = eligible[nextIndex];
         console.warn(
           `[mikasa] ${candidate.provider}:${candidate.model} gagal sebelum ada jawaban ` +
             `(${normalized.detail || normalized.userMessage}); mencoba ${next.provider}:${next.model}`,
         );
+        index = nextIndex;
       }
     }
     throw (

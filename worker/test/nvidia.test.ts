@@ -404,6 +404,44 @@ describe("NvidiaClient.streamReply", () => {
     expect(received).toEqual(["Halo "]);
   });
 
+  it("uses a shorter timeout until the first chunk arrives", async () => {
+    const config = makeNvidiaConfig({
+      nvidiaTimeoutSeconds: 1.5,
+      firstResponseTimeoutSeconds: 0.05,
+    });
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const timer = setTimeout(() => {
+            controller.enqueue(
+              new TextEncoder().encode(
+                event({ choices: [{ delta: { content: "Telat" }, finish_reason: "stop" }] }) + DONE,
+              ),
+            );
+            controller.close();
+          }, 400);
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              controller.error(err);
+            },
+            { once: true },
+          );
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const client = new NvidiaClient(config, { fetchImpl });
+    const started = Date.now();
+    await expect(
+      collect(client.streamReply({ model: config.nvidiaModel, history: [], prompt: "Hai" })),
+    ).rejects.toMatchObject({ kind: "timeout" });
+    expect(Date.now() - started).toBeLessThan(600);
+  });
+
   it("propagates an in-stream error event before any content", async () => {
     const client = new NvidiaClient(makeNvidiaConfig(), {
       fetchImpl: async () =>

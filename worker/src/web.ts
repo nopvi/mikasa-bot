@@ -92,16 +92,20 @@ function truncate(text: string, limit: number): string {
   return clean.slice(0, Math.max(0, limit - 1)).trimEnd() + "…";
 }
 
-async function fetchWithTimeout(
+async function fetchWithTimeout<T>(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
   timeoutMs: number,
-): Promise<Response> {
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
+  // Timer tetap aktif selama membaca body: server yang mengirim header lalu
+  // menggantung body tidak boleh membuat bot diam selamanya.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    const response = await fetchImpl(url, { ...init, signal: controller.signal });
+    return await consume(response);
   } finally {
     clearTimeout(timer);
   }
@@ -189,7 +193,7 @@ function decodeDuckDuckGoUrl(rawHref: string): string {
 }
 
 async function searchDuckDuckGo(query: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<WebSearchResult[]> {
-  const response = await fetchWithTimeout(
+  return fetchWithTimeout(
     fetchImpl,
     `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`,
     {
@@ -201,13 +205,15 @@ async function searchDuckDuckGo(query: string, fetchImpl: typeof fetch, timeoutM
       redirect: "follow",
     },
     timeoutMs,
+    async (response) => {
+      if (!response.ok) return [];
+      const html = await readTextLimited(response, 500_000);
+      if (/unfortunately,\s*bots use duckduckgo too|anomaly-modal|challenge/i.test(html) && !html.includes("result-link")) {
+        return [];
+      }
+      return parseDuckDuckGoLite(html);
+    },
   );
-  if (!response.ok) return [];
-  const html = await readTextLimited(response, 500_000);
-  if (/unfortunately,\s*bots use duckduckgo too|anomaly-modal|challenge/i.test(html) && !html.includes("result-link")) {
-    return [];
-  }
-  return parseDuckDuckGoLite(html);
 }
 
 // ------------------------------------------------------------------- Bing
@@ -233,7 +239,7 @@ function xmlTag(block: string, tag: string): string {
 }
 
 async function searchBingRss(query: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<WebSearchResult[]> {
-  const response = await fetchWithTimeout(
+  return fetchWithTimeout(
     fetchImpl,
     `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}&setlang=id&cc=ID`,
     {
@@ -245,9 +251,11 @@ async function searchBingRss(query: string, fetchImpl: typeof fetch, timeoutMs: 
       redirect: "follow",
     },
     timeoutMs,
+    async (response) => {
+      if (!response.ok) return [];
+      return parseBingRss(await readTextLimited(response, 300_000));
+    },
   );
-  if (!response.ok) return [];
-  return parseBingRss(await readTextLimited(response, 300_000));
 }
 
 // -------------------------------------------------------------- Wikipedia
@@ -260,27 +268,30 @@ async function searchWikipedia(
   const apiUrl =
     `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}` +
     "&format=json&srlimit=4&utf8=1";
-  const response = await fetchWithTimeout(
+  const results = await fetchWithTimeout(
     fetchImpl,
     apiUrl,
     { headers: { "user-agent": BOT_UA, accept: "application/json" }, redirect: "follow" },
     timeoutMs,
+    async (response) => {
+      if (!response.ok) return [];
+      const data = (await response.json()) as {
+        query?: { search?: Array<{ title?: string; snippet?: string }> };
+      };
+      const items: WebSearchResult[] = [];
+      for (const item of data.query?.search ?? []) {
+        if (!item.title) continue;
+        const title = collapse(decodeEntities(item.title));
+        items.push({
+          title,
+          url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+          snippet: stripHtml(item.snippet ?? ""),
+        });
+      }
+      return uniqueResults(items, 5);
+    },
   );
-  if (!response.ok) return [];
-  const data = (await response.json()) as {
-    query?: { search?: Array<{ title?: string; snippet?: string }> };
-  };
-  const results: WebSearchResult[] = [];
-  for (const item of data.query?.search ?? []) {
-    if (!item.title) continue;
-    const title = collapse(decodeEntities(item.title));
-    results.push({
-      title,
-      url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
-      snippet: stripHtml(item.snippet ?? ""),
-    });
-  }
-  return uniqueResults(results, 5);
+  return results;
 }
 
 // -------------------------------------------------------------- public API
@@ -385,7 +396,7 @@ async function githubJson(
   timeoutMs: number,
 ): Promise<any | null> {
   try {
-    const response = await fetchWithTimeout(
+    return await fetchWithTimeout(
       fetchImpl,
       apiUrl,
       {
@@ -397,9 +408,11 @@ async function githubJson(
         redirect: "follow",
       },
       timeoutMs,
+      async (response) => {
+        if (!response.ok) return null;
+        return await response.json();
+      },
     );
-    if (!response.ok) return null;
-    return await response.json();
   } catch {
     return null;
   }
@@ -484,22 +497,24 @@ async function readWikipediaSummary(url: URL, fetchImpl: typeof fetch, timeoutMs
   const match = /^\/wiki\/(.+)$/.exec(url.pathname);
   if (!match) return null;
   const title = decodeURIComponent(match[1]);
-  const response = await fetchWithTimeout(
-    fetchImpl,
-    `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
-    { headers: { "user-agent": BOT_UA, accept: "application/json" }, redirect: "follow" },
-    timeoutMs,
-  ).catch(() => null);
-  if (!response || !response.ok) return null;
   try {
-    const data = (await response.json()) as Record<string, any>;
-    const extract = typeof data.extract === "string" ? data.extract : "";
-    if (!extract) return null;
-    return {
-      title: String(data.title || title.replace(/_/g, " ")),
-      content: data.description ? `${data.description}\n\n${extract}` : extract,
-      finalUrl: String(data.content_urls?.desktop?.page || url.toString()),
-    };
+    return await fetchWithTimeout(
+      fetchImpl,
+      `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
+      { headers: { "user-agent": BOT_UA, accept: "application/json" }, redirect: "follow" },
+      timeoutMs,
+      async (response) => {
+        if (!response.ok) return null;
+        const data = (await response.json()) as Record<string, any>;
+        const extract = typeof data.extract === "string" ? data.extract : "";
+        if (!extract) return null;
+        return {
+          title: String(data.title || title.replace(/_/g, " ")),
+          content: data.description ? `${data.description}\n\n${extract}` : extract,
+          finalUrl: String(data.content_urls?.desktop?.page || url.toString()),
+        };
+      },
+    );
   } catch {
     return null;
   }
@@ -564,7 +579,7 @@ export async function readUrl(rawUrl: string, opts: WebOptions = {}): Promise<Pa
     }
   }
 
-  const response = await fetchWithTimeout(
+  const page = await fetchWithTimeout(
     fetchImpl,
     url.toString(),
     {
@@ -576,19 +591,23 @@ export async function readUrl(rawUrl: string, opts: WebOptions = {}): Promise<Pa
       redirect: "follow",
     },
     timeoutMs,
+    async (response) => {
+      if (!response.ok) throw new Error(`Halaman mengembalikan HTTP ${response.status}.`);
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (
+        contentType &&
+        !contentType.includes("html") &&
+        !contentType.includes("text/plain") &&
+        !contentType.includes("json") &&
+        !contentType.includes("xml")
+      ) {
+        throw new Error(`Tipe konten tidak didukung (${contentType.split(";")[0]}).`);
+      }
+      const text = await readTextLimited(response, 250_000);
+      return { finalUrl: response.url || url.toString(), contentType, text };
+    },
   );
-  if (!response.ok) throw new Error(`Halaman mengembalikan HTTP ${response.status}.`);
-  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-  if (
-    contentType &&
-    !contentType.includes("html") &&
-    !contentType.includes("text/plain") &&
-    !contentType.includes("json") &&
-    !contentType.includes("xml")
-  ) {
-    throw new Error(`Tipe konten tidak didukung (${contentType.split(";")[0]}).`);
-  }
-  const text = await readTextLimited(response, 250_000);
+  const { finalUrl, contentType, text } = page;
   if (contentType.includes("json")) {
     let pretty = text;
     try {
@@ -596,19 +615,19 @@ export async function readUrl(rawUrl: string, opts: WebOptions = {}): Promise<Pa
     } catch {
       // Biarkan teks aslinya.
     }
-    return { url: response.url || url.toString(), title: url.hostname, content: truncate(pretty, 4500) };
+    return { url: finalUrl, title: url.hostname, content: truncate(pretty, 4500) };
   }
   if (contentType.includes("text/plain") || contentType.includes("xml")) {
     return {
-      url: response.url || url.toString(),
+      url: finalUrl,
       title: url.hostname,
       content: truncate(collapse(text), 4500),
     };
   }
-  const readable = extractReadableText(text, response.url || url.toString());
+  const readable = extractReadableText(text, finalUrl);
   if (!readable.content) throw new Error("Halaman tidak berisi teks yang bisa dibaca.");
   return {
-    url: response.url || url.toString(),
+    url: finalUrl,
     title: readable.title || url.hostname,
     content: readable.content,
   };

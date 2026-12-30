@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **Agnes AI** (prioritas utama, cepat, dengan akses web) → **NVIDIA NIM** (cadangan, dengan akses web) → **Google Gemini** (fallback terakhir + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, suka bercanda, dan memanggilnya "sayang" (sapaan pembuka "Halo sayang"); akun lain tetap galak. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dokumen Word (`.docx`), file teks (`.txt`, `.md`, `.csv`, `.json`, dll.), dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **Agnes AI** (prioritas utama di versi Python, cepat, dengan akses web) → **NVIDIA NIM** (cadangan, dengan akses web) → **Google Gemini** (fallback terakhir + pembuat gambar). Di Cloudflare Workers, Agnes AI saat ini dilewati otomatis karena diblokir edge Cloudflare (lihat catatan di bagian Worker). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, suka bercanda, dan memanggilnya "sayang" (sapaan pembuka "Halo sayang"); akun lain tetap galak. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dokumen Word (`.docx`), file teks (`.txt`, `.md`, `.csv`, `.json`, dll.), dan membuat gambar dengan AI.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
@@ -10,7 +10,7 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 ## ✨ Fitur
 
 - **Ngobrol dengan Agnes AI + NVIDIA + akses web** — model Agnes AI (teks + vision) menjawab dengan streaming (pesan diedit bertahap seperti sedang mengetik), bisa memanggil tool `web_search` dan `baca_url` saat butuh informasi terkini atau tautan dari pengguna. Konteks percakapan tersimpan di SQLite per chat, dan `/reset` memulai ulang.
-- **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model Agnes utama → model Agnes cadangan → model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
+- **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model Agnes utama → model Agnes cadangan → model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Jika penyedia tidak mengirim respons pertama dalam 20 detik (atau gagal auth/jaringan), bot langsung lompat ke penyedia berikutnya supaya tidak lama tertahan di status berpikir. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
 - **Multimodal** — kirim atau reply foto, pesan suara (voice note), dokumen PDF, dokumen Word (`.docx`), atau file teks (`.txt`, `.md`, `.csv`, `.json`, kode, dll.); Mikasa akan memahami isinya. File teks dan `.docx` diekstrak jadi teks (maksimal 40.000 karakter per file) lalu diproses seperti pertanyaan biasa.
 - **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
 - **Pesan panjang** — jawaban panjang dipecah otomatis menjadi beberapa pesan (batas 4096 karakter Telegram, termasuk emoji).
@@ -104,14 +104,15 @@ Folder `worker/` berisi versi TypeScript yang berjalan di **Cloudflare Workers**
 
 - Worker hanya memvalidasi `X-Telegram-Bot-Api-Secret-Token`, meneruskan update ke **Durable Object** milik chat tersebut, lalu langsung membalas `200` ke Telegram.
 - Tiap chat punya Durable Object SQLite sendiri (`ChatSession`) untuk riwayat, cooldown, dan antrean update. Update diproses di **alarm** (satu update per alarm), jadi pekerjaan berat tidak terkena batas CPU 10 ms / subrequest Worker dan aman dari retry webhook Telegram (dedupe `update_id`).
-- Tanpa dependensi runtime: Telegram Bot API, Agnes AI REST, NVIDIA REST, dan Gemini REST dipanggil dengan `fetch` biasa.
+- Tanpa dependensi runtime: Telegram Bot API, NVIDIA REST, dan Gemini REST dipanggil dengan `fetch` biasa (klien Agnes AI REST tetap ada untuk paritas dengan versi Python).
+- **Catatan Agnes AI:** request dari Cloudflare Workers ke Agnes AI saat ini selalu ditolak edge Cloudflare dengan `HTTP 429` / `error code: 1015` (isu upstream: [AgnesAI-Labs/AgnesAI-Models#144](https://github.com/AgnesAI-Labs/AgnesAI-Models/issues/144)). Karena itu Worker sengaja tidak memasang `AGNES_API_KEY` dan memakai rantai **NVIDIA → Gemini**; versi Python tetap memakai Agnes sebagai prioritas utama.
 - Batas gratis Workers: 100.000 request/hari; Durable Object SQLite gratis 1 GB/objek (5 GB/akun). Cukup untuk bot pribadi.
 
 ### 1. Prasyarat
 
 - Akun Cloudflare gratis (daftar di [dash.cloudflare.com](https://dash.cloudflare.com)).
 - **Node.js 20+** dan npm (dites di Node 24).
-- Token bot dari [@BotFather](https://t.me/BotFather), API key Gemini, dan (disarankan) API key Agnes AI serta NVIDIA.
+- Token bot dari [@BotFather](https://t.me/BotFather), API key Gemini, dan API key NVIDIA (opsional tetapi disarankan untuk cadangan sebelum Gemini). API key Agnes AI tidak dipakai di Worker saat ini karena blokir upstream di atas.
 - String acak untuk `TELEGRAM_WEBHOOK_SECRET` (hanya `A-Z a-z 0-9 _ -`, 1–256 karakter). Contoh membuatnya: `openssl rand -hex 24`.
 
 ### 2. Deploy
@@ -130,12 +131,13 @@ npx wrangler deploy
 # Simpan rahasia (jangan ditaruh di wrangler.jsonc / git).
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put GEMINI_API_KEY
-npx wrangler secret put AGNES_API_KEY
 npx wrangler secret put NVIDIA_API_KEY
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 ```
 
 `TELEGRAM_WEBHOOK_SECRET` harus sama dengan yang dikirim saat memasang webhook.
+
+> **Agnes AI di Worker:** jangan pasang `AGNES_API_KEY` selama blokir upstream masih berlangsung. Kalau suatu saat Agnes sudah bisa diakses dari Cloudflare Workers, cukup jalankan `npx wrangler secret put AGNES_API_KEY` untuk mengaktifkannya kembali tanpa mengubah kode.
 
 ### 3. Pasang webhook & profil bot
 
@@ -164,11 +166,11 @@ Lalu buka bot di Telegram dan kirim `/start`.
 
 ### 4. Konfigurasi Worker
 
-Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `npx wrangler deploy` lagi. Rahasia (`TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `AGNES_API_KEY`, `NVIDIA_API_KEY`, `TELEGRAM_WEBHOOK_SECRET`) diatur lewat `npx wrangler secret put <NAMA>`.
+Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `npx wrangler deploy` lagi. Rahasia (`TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `TELEGRAM_WEBHOOK_SECRET`, dan opsional `AGNES_API_KEY` bila blokir upstream sudah beres) diatur lewat `npx wrangler secret put <NAMA>`.
 
 | Variabel | Default | Keterangan |
 | --- | --- | --- |
-| `AGNES_MODEL` | `agnes-3.0-flash` | Model utama Agnes AI (teks + gambar) untuk ngobrol + akses web. |
+| `AGNES_MODEL` | `agnes-3.0-flash` | Model utama Agnes AI (teks + gambar); hanya aktif bila `AGNES_API_KEY` dipasang (saat ini tidak di Worker karena blokir 1015). |
 | `AGNES_FALLBACK_MODELS` | `agnes-2.5-flash` | Model Agnes cadangan (dipisah koma). |
 | `AGNES_API_BASE` | `https://apihub.agnes-ai.com` | Endpoint Agnes AI (opsional). |
 | `AGNES_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari Agnes (5–600 detik); streaming panjang tetap jalan selama data mengalir. |
@@ -178,6 +180,7 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA (opsional). |
 | `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `NVIDIA_ENABLE_THINKING` | `false` | Mode berpikir model NVIDIA. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti untuk soal rumit. |
+| `FIRST_RESPONSE_TIMEOUT_SECONDS` | `20` | Batas waktu menunggu respons pertama sebelum pindah model/penyedia (5–600 detik). Setelah data mulai mengalir, berlaku `NVIDIA_TIMEOUT_SECONDS`/`AGNES_TIMEOUT_SECONDS` sebagai batas jeda. |
 | `ENABLE_WEB_SEARCH` | `true` | Izinkan model Agnes/NVIDIA memakai `web_search` + `baca_url`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
@@ -262,6 +265,7 @@ Contoh:
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA. |
 | `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `NVIDIA_ENABLE_THINKING` | `false` | Mode berpikir model NVIDIA. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti untuk soal rumit. |
+| `FIRST_RESPONSE_TIMEOUT_SECONDS` | `20` | Batas waktu menunggu respons pertama sebelum pindah model/penyedia (5–600 detik). Setelah data mulai mengalir, berlaku `NVIDIA_TIMEOUT_SECONDS`/`AGNES_TIMEOUT_SECONDS` sebagai batas jeda. |
 | `ENABLE_WEB_SEARCH` | `true` | Izinkan model Agnes/NVIDIA memakai `web_search` + `baca_url`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model Gemini untuk fallback otomatis. |
 | `IMAGE_MODEL` | `gemini-3.1-flash-image` | Model untuk `/gambar`. |
@@ -300,6 +304,8 @@ Bot hanya berpindah model selama **belum ada teks jawaban** yang dikirim ke peng
 
 Mode *thinking* Agnes dan NVIDIA dimatikan secara default (`AGNES_ENABLE_THINKING=false`, `NVIDIA_ENABLE_THINKING=false`) supaya jawaban cepat — model tidak menghabiskan waktu untuk bernalar sebelum mengirim token pertama. Set nilainya ke `true` bila ingin mengaktifkan penalaran model untuk soal yang lebih rumit (balasan jadi lebih lambat).
 
+Batas waktu dibagi dua: **`FIRST_RESPONSE_TIMEOUT_SECONDS`** (default 20 detik) untuk menunggu respons pertama; kalau lewat, Bot pindah model/penyedia. Setelah potongan data pertama masuk, batas berubah menjadi **`NVIDIA_TIMEOUT_SECONDS`** / **`AGNES_TIMEOUT_SECONDS`** (default 90 detik) yang di-reset setiap potongan, jadi jawaban panjang yang terus mengalir tidak terpotong. Error `timeout`, `network`, atau `auth` pada satu penyedia membuat bot melewati sisa model penyedia itu dan langsung mencoba penyedia berikutnya.
+
 - API Agnes AI dan NVIDIA gratis untuk pemakaian terbatas dan tetap kena rate limit; bila model utama sedang sibuk/limit, bot pindah ke cadangan tanpa mengganggu pengguna.
 - **`gemini-3.5-flash-lite`** — cepat dan ramah kuota gratis (sekitar 10 permintaan/menit dan 500/hari per project; cek dashboard AI Studio-mu karena kuota bisa berubah).
 - `AGNES_MODEL`, `AGNES_FALLBACK_MODELS`, `NVIDIA_FALLBACK_MODELS`, dan `GEMINI_MODEL` bisa diubah lewat `.env` (Python) atau `worker/wrangler.jsonc` (Worker) tanpa mengubah kode.
@@ -308,7 +314,9 @@ Mode *thinking* Agnes dan NVIDIA dimatikan secara default (`AGNES_ENABLE_THINKIN
 
 | Gejala | Penyebab & solusi |
 | --- | --- |
-| `Model Agnes AI ... kena rate limit` / `API key Agnes AI ditolak` | Cek `AGNES_API_KEY` (Python: `.env`, Worker: `npx wrangler secret put AGNES_API_KEY`). Bot otomatis mencoba model cadangan lalu NVIDIA/Gemini; lihat log untuk alasan tiap kegagalan. |
+| `Model Agnes AI ... kena rate limit` / `API key Agnes AI ditolak` | Cek `AGNES_API_KEY` (Python: `.env`; Worker saat ini sengaja tanpa Agnes — lihat catatan blokir 1015). Bot otomatis mencoba model cadangan lalu NVIDIA/Gemini; lihat log untuk alasan tiap kegagalan. |
+| Bot lama tertahan di `⏳ Mikasa sedang berpikir...` | Bot menunggu respons pertama maksimal `FIRST_RESPONSE_TIMEOUT_SECONDS` (20 detik) per penyedia; timeout/network/auth langsung lompat ke penyedia berikutnya, dan pembacaan tautan/tool web dibatasi waktu. Jika masih lama, cek log `npx wrangler tail` (Worker) atau `journalctl -u mikasa-bot -f` (Python) untuk melihat penyedia yang menggantung. |
+| Worker gagal memakai Agnes (`HTTP 429 error code: 1015`) | Blokir edge Cloudflare untuk request Worker → Agnes (isu upstream #144). Worker sengaja memakai NVIDIA → Gemini; jangan pasang `AGNES_API_KEY` di Worker sampai upstream memperbaiki. |
 | `Model NVIDIA ... kena rate limit` / `API key NVIDIA ditolak` | Cek `NVIDIA_API_KEY` (Python: `.env`, Worker: `npx wrangler secret put NVIDIA_API_KEY`). Bot otomatis mencoba model cadangan lalu Gemini; lihat log untuk alasan tiap kegagalan. |
 | `Model Agnes AI/NVIDIA ... tidak ditemukan` / `tidak tersedia` | Nama di `AGNES_MODEL`/`AGNES_FALLBACK_MODELS`/`NVIDIA_MODEL`/`NVIDIA_FALLBACK_MODELS` salah atau tidak tersedia untuk key-mu. Perbaiki daftar model atau kosongkan API key penyedia itu untuk sementara. |
 | `rate limit Gemini` / 429 | Kuota model habis atau terlalu banyak permintaan. Tunggu sebentar; bot sudah mencoba Agnes dan NVIDIA lebih dulu. Cek kuota di AI Studio. |
@@ -320,7 +328,7 @@ Mode *thinking* Agnes dan NVIDIA dimatikan secara default (`AGNES_ENABLE_THINKIN
 | `File terlalu besar` | Media melebihi `MAX_MEDIA_MB` (atau > 20 MB, batas unduhan Bot API Telegram). |
 | Bot tidak menjawab sama sekali | Cek log (`journalctl -u mikasa-bot -f` untuk Python, `npx wrangler tail` untuk Worker), pastikan proses/Worker berjalan dan token benar. |
 | Worker membalas 401 saat Telegram memanggil webhook | `TELEGRAM_WEBHOOK_SECRET` di Worker berbeda dengan `secret_token` saat `setWebhook`. Samakan lalu jalankan ulang `npm run setup-webhook`. |
-| Worker tidak membalas / `getWebhookInfo` menunjukkan error | Cek `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `AGNES_API_KEY`, `NVIDIA_API_KEY`, dan secret sudah diset (`npx wrangler secret list`), lalu lihat log `npx wrangler tail`. |
+| Worker tidak membalas / `getWebhookInfo` menunjukkan error | Cek `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY`, dan secret sudah diset (`npx wrangler secret list`), lalu lihat log `npx wrangler tail`. |
 | `Conflict: terminated by other getUpdates` | Token yang sama dipakai bot polling dan webhook sekaligus. Hentikan salah satunya (`deleteWebhook` untuk beralih ke polling). |
 
 ## 🗂️ Struktur Proyek
@@ -373,7 +381,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 188 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler
+pytest            # 191 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler
 ```
 
 Versi Cloudflare Worker:
@@ -381,7 +389,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (209 tes)
+npm run check     # tsc --noEmit + vitest (213 tes)
 ```
 
 Dependensi utama yang dipakai:

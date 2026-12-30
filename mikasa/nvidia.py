@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -488,47 +489,84 @@ class NvidiaService:
         tool_calls: dict[int, dict[str, Any]] = {}
         state["content"] = ""
         state["finish_reason"] = ""
+        start_timeout = max(
+            0.01, min(self._provider.timeout_seconds, self._config.first_response_timeout_seconds)
+        )
+        deadline = asyncio.get_running_loop().time() + start_timeout
+        stack = AsyncExitStack()
 
         try:
-            async with self._client.stream(
-                "POST",
-                url,
-                headers=headers,
-                json=body,
-                timeout=httpx.Timeout(self._provider.timeout_seconds),
-            ) as response:
-                if response.status_code >= 400:
-                    raw_bytes = await response.aread()
-                    raw = raw_bytes.decode("utf-8", errors="replace")
-                    info = _extract_error_info(raw)
-                    raise self._translate_http_error(
-                        response.status_code, info["status"], info["message"], model
+            try:
+                async with asyncio.timeout_at(deadline):
+                    response = await stack.enter_async_context(
+                        self._client.stream(
+                            "POST",
+                            url,
+                            headers=headers,
+                            json=body,
+                            timeout=httpx.Timeout(self._provider.timeout_seconds),
+                        )
                     )
-                data_lines: list[str] = []
-                saw_done = False
-                async for line in response.aiter_lines():
-                    if line == "":
-                        if not data_lines:
-                            continue
-                        payload = "\n".join(data_lines).strip()
-                        data_lines.clear()
-                        piece, done = self._process_payload(payload, model, state, tool_calls)
-                        if piece:
-                            yield piece
-                        if done:
-                            saw_done = True
-                            break
-                    elif line.startswith("data:"):
-                        data_lines.append(line[5:].lstrip())
-                if not saw_done and data_lines:
+            except TimeoutError as exc:
+                raise NvidiaError(
+                    f"{self._provider.name} terlalu lama merespons (timeout).",
+                    "timeout",
+                    detail=repr(exc),
+                ) from exc
+            if response.status_code >= 400:
+                raw_bytes = await response.aread()
+                raw = raw_bytes.decode("utf-8", errors="replace")
+                info = _extract_error_info(raw)
+                raise self._translate_http_error(
+                    response.status_code, info["status"], info["message"], model
+                )
+            data_lines: list[str] = []
+            saw_done = False
+            first_line = True
+            iterator = response.aiter_lines().__aiter__()
+            while True:
+                try:
+                    if first_line:
+                        remaining = max(
+                            0.001, deadline - asyncio.get_running_loop().time()
+                        )
+                        async with asyncio.timeout(remaining):
+                            line = await anext(iterator)
+                        first_line = False
+                    else:
+                        line = await anext(iterator)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError as exc:
+                    raise NvidiaError(
+                        f"{self._provider.name} terlalu lama merespons (timeout).",
+                        "timeout",
+                        detail=repr(exc),
+                    ) from exc
+                if line == "":
+                    if not data_lines:
+                        continue
                     payload = "\n".join(data_lines).strip()
-                    piece, _ = self._process_payload(payload, model, state, tool_calls)
+                    data_lines.clear()
+                    piece, done = self._process_payload(payload, model, state, tool_calls)
                     if piece:
                         yield piece
+                    if done:
+                        saw_done = True
+                        break
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if not saw_done and data_lines:
+                payload = "\n".join(data_lines).strip()
+                piece, _ = self._process_payload(payload, model, state, tool_calls)
+                if piece:
+                    yield piece
         except NvidiaError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise self._translate_exception(exc, model) from exc
+        finally:
+            await stack.aclose()
 
         calls = [
             call

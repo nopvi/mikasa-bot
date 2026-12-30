@@ -23,6 +23,7 @@ DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com"
 DEFAULT_AGNES_MODEL = "agnes-3.0-flash"
 DEFAULT_AGNES_FALLBACK_MODELS = ("agnes-2.5-flash",)
 DEFAULT_AGNES_API_BASE = "https://apihub.agnes-ai.com"
+DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS = 20.0
 DEFAULT_TIMEZONE = "Asia/Jakarta"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -137,6 +138,7 @@ class Config:
     agnes_api_base: str = DEFAULT_AGNES_API_BASE
     agnes_timeout_seconds: float = 90.0
     agnes_enable_thinking: bool = False
+    first_response_timeout_seconds: float = DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS
     enable_web_search: bool = True
     enable_image_generation: bool = True
     image_admin_only: bool = True
@@ -247,6 +249,13 @@ class Config:
                 env, "AGNES_TIMEOUT_SECONDS", 90.0, minimum=5.0, maximum=600.0
             ),
             agnes_enable_thinking=_get_bool(env, "AGNES_ENABLE_THINKING", False),
+            first_response_timeout_seconds=_get_float(
+                env,
+                "FIRST_RESPONSE_TIMEOUT_SECONDS",
+                DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS,
+                minimum=5.0,
+                maximum=600.0,
+            ),
             enable_web_search=_get_bool(env, "ENABLE_WEB_SEARCH", True),
             enable_image_generation=_get_bool(env, "ENABLE_IMAGE_GENERATION", True),
             image_admin_only=_get_bool(env, "IMAGE_ADMIN_ONLY", True),

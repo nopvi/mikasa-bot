@@ -220,6 +220,29 @@ describe("readUrl", () => {
     ).rejects.toThrow(/Tipe konten/);
   });
 
+  it("times out when the response body stalls after headers", async () => {
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            controller.error(err);
+          };
+          if (init?.signal?.aborted) abort();
+          else init?.signal?.addEventListener("abort", abort, { once: true });
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    };
+    await expect(readUrl("https://contoh.test/lambat", { fetchImpl, timeoutMs: 30 })).rejects.toThrow(
+      /abort/i,
+    );
+  });
+
   it("handles plain text responses", async () => {
     const page = await readUrl("https://contoh.test/robots.txt", {
       fetchImpl: async () => textResponse("User-agent: *\nAllow: /", 200, "text/plain"),

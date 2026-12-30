@@ -197,11 +197,15 @@ export class NvidiaClient implements GeminiApi {
     return this.config.enableWebSearch ? `${base}\n\n${WEB_INSTRUCTION}` : base;
   }
 
-  // Batas waktu jeda (bukan total): timer di-reset setiap potongan data masuk,
-  // supaya jawaban panjang yang terus mengalir tidak dipotong di tengah jalan.
+  // Dua batas waktu:
+  // - Sebelum ada data pertama: FIRST_RESPONSE_TIMEOUT_SECONDS (default 20 dtk)
+  //   supaya provider yang menggantung cepat dilewati ke cadangan berikutnya.
+  // - Setelah data mengalir: batas jeda (idle) penuh, di-reset tiap potongan,
+  //   supaya jawaban panjang yang terus mengalir tidak dipotong di tengah jalan.
   private idleTimeout(): { controller: AbortController; bump: () => void; clear: () => void } {
     const controller = new AbortController();
-    const delayMs = Math.max(1, this.provider.timeoutSeconds * 1000);
+    const idleMs = Math.max(1, this.provider.timeoutSeconds * 1000);
+    const startMs = Math.max(1, Math.min(idleMs, this.config.firstResponseTimeoutSeconds * 1000));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clear = (): void => {
       if (timer !== undefined) {
@@ -209,11 +213,14 @@ export class NvidiaClient implements GeminiApi {
         timer = undefined;
       }
     };
-    const bump = (): void => {
+    const arm = (delayMs: number): void => {
       clear();
       timer = setTimeout(() => controller.abort(), delayMs);
     };
-    bump();
+    arm(startMs);
+    const bump = (): void => {
+      arm(idleMs);
+    };
     return { controller, bump, clear };
   }
 
@@ -456,7 +463,6 @@ export class NvidiaClient implements GeminiApi {
       const info = extractErrorInfo(raw);
       throw this.translateHttpError(response.status, info.status, info.message, model);
     }
-    bump();
 
     let content = "";
     let finishReason = "";

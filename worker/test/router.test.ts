@@ -75,6 +75,28 @@ describe("ModelRouter", () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  it("skips the remaining models of a provider after a timeout", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const primary = new FakeClient([], new NvidiaError("timeout", "timeout"));
+    const fallback = new FakeClient([], new NvidiaError("server sibuk", "server"));
+    const gemini = new FakeClient(["Dari Gemini"]);
+    const router = new ModelRouter(
+      [
+        candidate("nvidia", "nvidia/utama", primary),
+        candidate("nvidia", "nvidia/fallback", fallback),
+        candidate("gemini", "gemini-3.5-flash-lite", gemini),
+      ],
+      new FakeClient(),
+    );
+
+    const text = await collect(router.streamReply({ model: "x", history: [], prompt: "Halo" }));
+    expect(text).toBe("Dari Gemini");
+    expect(primary.calls).toHaveLength(1);
+    expect(fallback.calls).toHaveLength(0);
+    expect(gemini.calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("stops trying other candidates after text was emitted", async () => {
     const partial = new FakeClient(["Sebagian "], new GeminiError("putus"));
     const next = new FakeClient(["Tidak dipakai"]);

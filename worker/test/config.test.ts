@@ -5,6 +5,7 @@ import {
   DEFAULT_AGNES_API_BASE,
   DEFAULT_AGNES_FALLBACK_MODELS,
   DEFAULT_AGNES_MODEL,
+  DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_MODEL,
   DEFAULT_NVIDIA_FALLBACK_MODELS,
@@ -34,6 +35,7 @@ describe("loadConfig", () => {
     expect(config.agnesApiBase).toBe(DEFAULT_AGNES_API_BASE);
     expect(config.agnesTimeoutSeconds).toBe(90);
     expect(config.agnesEnableThinking).toBe(false);
+    expect(config.firstResponseTimeoutSeconds).toBe(DEFAULT_FIRST_RESPONSE_TIMEOUT_SECONDS);
     expect(config.enableWebSearch).toBe(true);
     expect(config.enableImageGeneration).toBe(true);
     expect(config.imageAdminOnly).toBe(true);
@@ -105,6 +107,7 @@ describe("loadConfig", () => {
         AGNES_API_BASE: "https://agnes.test/",
         AGNES_TIMEOUT_SECONDS: "25",
         AGNES_ENABLE_THINKING: "true",
+        FIRST_RESPONSE_TIMEOUT_SECONDS: "15",
         ENABLE_WEB_SEARCH: "false",
         ENABLE_IMAGE_GENERATION: "false",
         IMAGE_ADMIN_ONLY: "false",
@@ -134,6 +137,7 @@ describe("loadConfig", () => {
     expect(config.agnesApiBase).toBe("https://agnes.test");
     expect(config.agnesTimeoutSeconds).toBe(25);
     expect(config.agnesEnableThinking).toBe(true);
+    expect(config.firstResponseTimeoutSeconds).toBe(15);
     expect(config.enableWebSearch).toBe(false);
     expect(config.enableImageGeneration).toBe(false);
     expect(config.imageAdminOnly).toBe(false);
@@ -163,6 +167,7 @@ describe("loadConfig", () => {
     ["COOLDOWN_SECONDS", "abc", "angka"],
     ["NVIDIA_TIMEOUT_SECONDS", "1", "minimal 5"],
     ["AGNES_TIMEOUT_SECONDS", "1", "minimal 5"],
+    ["FIRST_RESPONSE_TIMEOUT_SECONDS", "1", "minimal 5"],
     ["AGNES_ENABLE_THINKING", "mungkin", "true/false"],
     ["ENABLE_WEB_SEARCH", "mungkin", "true/false"],
   ])("rejects invalid %s=%s", (key, value, fragment) => {

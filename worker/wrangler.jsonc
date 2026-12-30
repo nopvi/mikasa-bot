@@ -7,8 +7,10 @@
     "enabled": true
   },
   // Variabel non-rahasia. Rahasia (TELEGRAM_BOT_TOKEN, GEMINI_API_KEY,
-  // NVIDIA_API_KEY, AGNES_API_KEY, TELEGRAM_WEBHOOK_SECRET) diset lewat
-  // `npx wrangler secret put <NAMA>`.
+  // NVIDIA_API_KEY, TELEGRAM_WEBHOOK_SECRET) diset lewat
+  // `npx wrangler secret put <NAMA>`. AGNES_API_KEY sengaja tidak dipasang di
+  // Worker: Cloudflare memblokir request Worker ke Agnes (HTTP 429 error 1015),
+  // jadi Worker memakai NVIDIA -> Gemini. Kode Agnes tetap ada untuk Python.
   "vars": {
     "GEMINI_MODEL": "gemini-3.5-flash-lite",
     "IMAGE_MODEL": "gemini-3.1-flash-image",
@@ -17,6 +19,7 @@
     "AGNES_API_BASE": "https://apihub.agnes-ai.com",
     "AGNES_TIMEOUT_SECONDS": "90",
     "AGNES_ENABLE_THINKING": "false",
+    "FIRST_RESPONSE_TIMEOUT_SECONDS": "20",
     "NVIDIA_MODEL": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "NVIDIA_FALLBACK_MODELS": "nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "NVIDIA_TIMEOUT_SECONDS": "90",

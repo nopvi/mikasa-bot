@@ -379,6 +379,38 @@ async def test_stream_reply_translates_http_network_timeout_and_empty_errors():
     assert empty.kind == "empty"
 
 
+async def test_stream_reply_uses_shorter_timeout_before_first_chunk():
+    import asyncio
+    import time
+
+    class SlowFirstStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(0.4)
+            yield (
+                event({"choices": [{"delta": {"content": "Telat"}, "finish_reason": "stop"}]})
+                + DONE
+            ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            stream=SlowFirstStream(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    config = make_nvidia_config(
+        nvidia_timeout_seconds=1.5,
+        first_response_timeout_seconds=0.05,
+    )
+    started = time.monotonic()
+    async with make_client(handler) as client:
+        service = NvidiaService(config, client)
+        with pytest.raises(NvidiaError) as excinfo:
+            await collect(service.stream_reply(model=config.nvidia_model, history=[], prompt="Hai"))
+    assert excinfo.value.kind == "timeout"
+    assert time.monotonic() - started < 0.6
+
+
 async def test_stream_reply_propagates_in_stream_error_event():
     def handler(request: httpx.Request) -> httpx.Response:
         return sse_response([event({"error": {"message": "model overloaded", "code": 503}}), DONE])
