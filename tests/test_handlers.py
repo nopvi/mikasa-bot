@@ -541,6 +541,29 @@ async def test_on_text_group_only_when_mentioned_or_replied(config, db):
     assert gemini.calls[1]["prompt"] == "lanjut"
 
 
+async def test_on_text_group_responds_when_owner_is_tagged(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Ada apa manggil bos?"])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    msg = FakeMessage(api, chat=group, text="@AnothernopV sini lu")
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls[0]["prompt"] == "@AnothernopV sini lu"
+
+    lower = FakeMessage(api, chat=group, text="eh @anothernopv lagi apa?")
+    await bot.on_text(SimpleNamespace(effective_message=lower), make_context(api))  # type: ignore[arg-type]
+    assert len(gemini.calls) == 2
+
+    other = FakeMessage(api, chat=group, text="@AnothernopV2 bukan bos")
+    await bot.on_text(SimpleNamespace(effective_message=other), make_context(api))  # type: ignore[arg-type]
+    assert len(gemini.calls) == 2
+
+    other_user = FakeMessage(api, chat=group, text="@oranglain halo")
+    await bot.on_text(SimpleNamespace(effective_message=other_user), make_context(api))  # type: ignore[arg-type]
+    assert len(gemini.calls) == 2
+
+
 async def test_on_text_ignores_other_bots_and_empty_mention(config, db):
     api = FakeAPI()
     gemini = FakeGemini(chunks=["Hai!"])
@@ -693,6 +716,22 @@ def test_should_respond_with_real_update_objects(config, db):
     ).effective_message
     assert bot._should_respond(mentioned)
     assert bot._extract_prompt(mentioned.text) == "halo"
+
+    owner_mentioned = _update({**_BASE_MSG, "chat": group, "text": "eh @AnothernopV"}).effective_message
+    assert bot._should_respond(owner_mentioned)
+
+    owner_mentioned_entity = _update(
+        {
+            **_BASE_MSG,
+            "chat": group,
+            "text": "eh @AnothernopV sini",
+            "entities": [{"type": "mention", "offset": 3, "length": 12}],
+        }
+    ).effective_message
+    assert bot._should_respond(owner_mentioned_entity)
+
+    owner_similar = _update({**_BASE_MSG, "chat": group, "text": "eh @AnothernopV2"}).effective_message
+    assert not bot._should_respond(owner_similar)
 
     replied = _update(
         {

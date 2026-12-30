@@ -15,7 +15,7 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 - **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
 - **Pesan panjang** — jawaban panjang dipecah otomatis menjadi beberapa pesan (batas 4096 karakter Telegram, termasuk emoji).
 - **`/gambar`** — buat gambar dari deskripsi, atau edit gambar dengan me-reply foto lalu `/gambar <instruksi>`.
-- **Siap grup** — hanya menjawab saat di-mention `@username` atau saat pesannya di-reply ke Mikasa. Di grup, `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`).
+- **Siap grup** — menjawab saat di-mention `@username`, saat pesannya di-reply ke Mikasa, atau saat ada yang men-tag `@AnothernopV` (Mikasa langsung ikut nimbrung). Di grup, `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`).
 - **Tahan banting** — antrean & batas permintaan bersamaan, cooldown per pengguna, penanganan rate limit/error dengan pesan berbahasa Indonesia, dan pengaturan profil bot (nama "Mikasa", deskripsi, daftar perintah) otomatis saat start.
 
 ## 📋 Prasyarat

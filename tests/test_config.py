@@ -48,6 +48,7 @@ def test_minimal_config_defaults():
     assert "satir" in config.system_prompt
     assert "roasting" in config.system_prompt
     assert "@AnothernopV" in config.system_prompt
+    assert "nimbrung" in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
     assert config.max_history_messages == 20

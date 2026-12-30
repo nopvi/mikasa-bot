@@ -33,6 +33,9 @@ DRAWING_TEXT = "🎨 Mikasa sedang menggambar..."
 PREVIEW_INTERVAL_SECONDS = 1.2
 CAPTION_LIMIT = 1000
 
+# Akun pemilik bot: setiap kali di-tag di grup, Mikasa ikut nimbrung.
+_OWNER_USERNAME = "AnothernopV"
+
 # ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 _ANONYMOUS_ADMIN_ID = 1087968824
 
@@ -143,6 +146,17 @@ class MikasaBot:
                     return True
         return mention in text.lower()
 
+    def _is_owner_mentioned(self, message: Message) -> bool:
+        mention = "@" + _OWNER_USERNAME.lower()
+        text = message.text or message.caption or ""
+        entities = list(message.entities or []) + list(message.caption_entities or [])
+        for entity in entities:
+            if entity.type == MessageEntity.MENTION:
+                if text[entity.offset : entity.offset + entity.length].lower() == mention:
+                    return True
+        pattern = rf"(?<![\w@])@{re.escape(_OWNER_USERNAME)}\b"
+        return re.search(pattern, text, flags=re.IGNORECASE) is not None
+
     def _is_reply_to_bot(self, message: Message) -> bool:
         replied = message.reply_to_message
         if replied is None or replied.from_user is None or self.bot_id is None:
@@ -152,7 +166,11 @@ class MikasaBot:
     def _should_respond(self, message: Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:
             return True
-        return self._is_mentioned(message) or self._is_reply_to_bot(message)
+        return (
+            self._is_mentioned(message)
+            or self._is_owner_mentioned(message)
+            or self._is_reply_to_bot(message)
+        )
 
     def _extract_prompt(self, text: str | None) -> str:
         """Buang mention @bot dari teks pengguna, sisakan isi pesannya."""
@@ -418,7 +436,7 @@ class MikasaBot:
             lines.append("• Fitur gambar sedang dinonaktifkan di bot ini")
         lines += [
             "",
-            f"<b>Di grup:</b> mention {mention} atau reply pesan Mikasa supaya aku menjawab.",
+            f"<b>Di grup:</b> mention {mention}, reply pesan Mikasa, atau tag @{_OWNER_USERNAME} supaya aku ikut nimbrung.",
         ]
         await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, do_quote=True)
 
@@ -550,7 +568,9 @@ class MikasaBot:
         message = update.effective_message
         if message is None:
             return
-        if message.chat.type != ChatType.PRIVATE and not self._should_respond(message):
+        if message.chat.type != ChatType.PRIVATE and not (
+            self._is_mentioned(message) or self._is_reply_to_bot(message)
+        ):
             return
         await message.reply_text("Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.", do_quote=True)
 

@@ -19,6 +19,7 @@ export const DRAWING_TEXT = "🎨 Mikasa sedang menggambar...";
 export const PREVIEW_INTERVAL_MS = 1200;
 export const CAPTION_LIMIT = 1000;
 export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (50/request) untuk potongan akhir
+export const OWNER_USERNAME = "AnothernopV";
 
 // ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 const ANONYMOUS_ADMIN_ID = 1087968824;
@@ -195,6 +196,22 @@ export class MikasaBot {
     return text.toLowerCase().includes(mention);
   }
 
+  private isOwnerMentioned(message: TgMessage): boolean {
+    const mention = `@${OWNER_USERNAME.toLowerCase()}`;
+    const text = message.text ?? message.caption ?? "";
+    const entities = [...(message.entities ?? []), ...(message.caption_entities ?? [])];
+    for (const entity of entities) {
+      if (
+        entity.type === "mention" &&
+        text.slice(entity.offset, entity.offset + entity.length).toLowerCase() === mention
+      ) {
+        return true;
+      }
+    }
+    const pattern = new RegExp(`(?<![\\w@])@${escapeRegExp(OWNER_USERNAME)}\\b`, "i");
+    return pattern.test(text);
+  }
+
   private isReplyToBot(message: TgMessage): boolean {
     const replied = message.reply_to_message;
     return Boolean(replied?.from && replied.from.id === this.botId);
@@ -202,7 +219,9 @@ export class MikasaBot {
 
   shouldRespond(message: TgMessage): boolean {
     if (message.chat.type === "private") return true;
-    return this.isMentioned(message) || this.isReplyToBot(message);
+    return (
+      this.isMentioned(message) || this.isOwnerMentioned(message) || this.isReplyToBot(message)
+    );
   }
 
   extractPrompt(text: string | null | undefined): string {
@@ -520,7 +539,10 @@ export class MikasaBot {
     } else {
       lines.push("• Fitur gambar sedang dinonaktifkan di bot ini");
     }
-    lines.push("", `<b>Di grup:</b> mention ${mention} atau reply pesan Mikasa supaya aku menjawab.`);
+    lines.push(
+      "",
+      `<b>Di grup:</b> mention ${mention}, reply pesan Mikasa, atau tag @${OWNER_USERNAME} supaya aku ikut nimbrung.`,
+    );
     await this.sendReply(message, lines.join("\n"), { html: true });
   }
 
@@ -675,7 +697,13 @@ export class MikasaBot {
   }
 
   async onUnknownCommand(message: TgMessage): Promise<void> {
-    if (message.chat.type !== "private" && !this.shouldRespond(message)) return;
+    if (
+      message.chat.type !== "private" &&
+      !this.isMentioned(message) &&
+      !this.isReplyToBot(message)
+    ) {
+      return;
+    }
     await this.sendReply(message, "Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.");
   }
 

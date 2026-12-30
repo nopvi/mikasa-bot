@@ -494,6 +494,34 @@ describe("text and media", () => {
     expect(gemini.streamCalls[1].prompt).toBe("lanjut");
   });
 
+  it("chimes in when the owner is tagged in groups", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Ada apa manggil bos?"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ chat: group, text: "@AnothernopV sini lu" })),
+    );
+    expect(gemini.streamCalls[0].prompt).toBe("@AnothernopV sini lu");
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ chat: group, text: "eh @anothernopv lagi apa?" })),
+    );
+    expect(gemini.streamCalls).toHaveLength(2);
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ chat: group, text: "@AnothernopV2 bukan bos" })),
+    );
+    expect(gemini.streamCalls).toHaveLength(2);
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ chat: group, text: "@oranglain halo" })),
+    );
+    expect(gemini.streamCalls).toHaveLength(2);
+  });
+
   it("ignores other bots and handles empty mentions", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
@@ -782,6 +810,19 @@ describe("helper functions and cooldown", () => {
     });
     expect(bot.shouldRespond(mentioned)).toBe(true);
     expect(bot.extractPrompt(mentioned.text)).toBe("😀 halo");
+
+    const ownerMention = makeMessage({
+      chat: group,
+      text: "@AnothernopV lihat ini",
+      entities: [{ type: "mention", offset: 0, length: 12 }],
+    });
+    expect(bot.shouldRespond(ownerMention)).toBe(true);
+
+    const ownerMentionLower = makeMessage({ chat: group, text: "eh @anothernopv" });
+    expect(bot.shouldRespond(ownerMentionLower)).toBe(true);
+
+    const ownerMentionSimilar = makeMessage({ chat: group, text: "eh @AnothernopV2" });
+    expect(bot.shouldRespond(ownerMentionSimilar)).toBe(false);
 
     const textMention = makeMessage({
       chat: group,
