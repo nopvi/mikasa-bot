@@ -9,6 +9,8 @@ import {
   UserError,
   parseCommand,
 } from "../src/handlers";
+import { base64ToBytes } from "../src/util";
+import { SAMPLE_DOCX_BASE64 } from "./fixtures";
 import { FakeGemini, FakeTelegram, decode, makeBot, makeConfig, makeMessage, makeStore, makeUpdate } from "./helpers";
 import type { TgMessage } from "../src/types";
 
@@ -237,6 +239,7 @@ describe("commands", () => {
     let rec = telegram.lastLive();
     expect(rec.parseMode).toBe("HTML");
     expect(rec.text).toContain("Mikasa");
+    expect(rec.text).toContain("file teks");
 
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "/help" })));
     rec = telegram.lastLive();
@@ -245,6 +248,8 @@ describe("commands", () => {
     expect(rec.text).toContain("internet");
     expect(rec.text).toContain("otomatis");
     expect(rec.text).toContain("/gambar");
+    expect(rec.text).toContain("dokumen Word");
+    expect(rec.text).toContain("file teks");
     expect(rec.text).toContain("@mikasa_bot");
 
     // Command dengan @username bot sendiri, walau di grup tanpa mention eksplisit.
@@ -638,10 +643,10 @@ describe("text and media", () => {
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Pesan suara]"]);
   });
 
-  it("handles PDF documents and rejects unsupported documents", async () => {
+  it("handles PDF, docx, and text documents and rejects unsupported documents", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
-    const gemini = new FakeGemini({ chunks: ["Ringkasan PDF"] });
+    const gemini = new FakeGemini({ chunks: ["Ringkasan"] });
     const { bot } = makeBot(makeConfig(), store, gemini, telegram);
 
     await bot.handleUpdate(
@@ -655,27 +660,96 @@ describe("text and media", () => {
     expect(gemini.streamCalls[0].attachments?.[0].mimeType).toBe("application/pdf");
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Dokumen PDF]"]);
 
-    // Dokumen tak didukung diabaikan oleh routing.
-    const before = gemini.streamCalls.length;
+    telegram.files.set("w1", base64ToBytes(SAMPLE_DOCX_BASE64));
     await bot.handleUpdate(
       makeUpdate(
         makeMessage({
           text: null,
           document: {
-            file_id: "d2",
-            file_size: 8,
+            file_id: "w1",
+            file_size: SAMPLE_DOCX_BASE64.length,
+            file_name: "surat.docx",
             mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           },
         }),
       ),
     );
-    expect(gemini.streamCalls).toHaveLength(before);
+    expect(gemini.streamCalls[1].attachments).toBeUndefined();
+    expect(gemini.streamCalls[1].prompt).toContain("Halo dari DOCX");
+    expect(gemini.streamCalls[1].prompt).toContain("Baris kedua & selesai");
+    expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Dokumen Word: surat.docx]"]);
+
+    telegram.files.set("t1", new TextEncoder().encode("nama,nilai\nAni,90\n"));
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: null,
+          caption: "ringkas dong",
+          document: {
+            file_id: "t1",
+            file_size: 20,
+            file_name: "nilai.csv",
+            mime_type: "text/csv",
+          },
+        }),
+      ),
+    );
+    expect(gemini.streamCalls[2].attachments).toBeUndefined();
+    expect(gemini.streamCalls[2].prompt).toContain('Isi file "nilai.csv"');
+    expect(gemini.streamCalls[2].prompt).toContain("Ani,90");
+    expect(gemini.streamCalls[2].prompt.endsWith("ringkas dong")).toBe(true);
+    expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[File: nilai.csv] ringkas dong"]);
 
     const unsupported = makeMessage({
       text: null,
-      document: { file_id: "d2", file_size: 8, mime_type: "application/zip" },
+      document: { file_id: "z1", file_size: 8, file_name: "arsip.zip", mime_type: "application/zip" },
     });
     await expect(bot.extractMedia(unsupported)).rejects.toBeInstanceOf(UserError);
+  });
+
+  it("reports invalid docx, empty text files, and unsupported documents to the user", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["x"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+
+    telegram.files.set("bad", new TextEncoder().encode("bukan docx"));
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: null,
+          document: {
+            file_id: "bad",
+            file_size: 10,
+            file_name: "rusak.docx",
+            mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          },
+        }),
+      ),
+    );
+    expect(telegram.lastLive().text).toContain("tidak valid");
+
+    telegram.files.set("empty", new TextEncoder().encode("   \n"));
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: null,
+          document: { file_id: "empty", file_size: 5, file_name: "kosong.txt", mime_type: "text/plain" },
+        }),
+      ),
+    );
+    expect(telegram.lastLive().text).toContain("kosong");
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: null,
+          document: { file_id: "zip", file_size: 8, file_name: "arsip.zip", mime_type: "application/zip" },
+        }),
+      ),
+    );
+    expect(telegram.lastLive().text).toContain("belum didukung");
+    expect(gemini.streamCalls).toHaveLength(0);
   });
 
   it("requires mention for media in groups", async () => {

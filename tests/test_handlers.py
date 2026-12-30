@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import zipfile
 from types import SimpleNamespace
 from typing import Any
 
@@ -367,11 +369,13 @@ async def test_cmd_start_and_help(config, db):
     rec = api.live_messages()[-1]
     assert rec["parse_mode"] == "HTML"
     assert "Mikasa" in rec["text"]
+    assert "file teks" in rec["text"]
 
     msg2 = FakeMessage(api, text="/help", track=True)
     await bot.cmd_help(SimpleNamespace(effective_message=msg2), make_context(api))  # type: ignore[arg-type]
     rec = api.live_messages()[-1]
     assert "/reset" in rec["text"] and "/gambar" in rec["text"]
+    assert "dokumen Word" in rec["text"] and "file teks" in rec["text"]
     assert "/model" not in rec["text"]
     assert "internet" in rec["text"] and "otomatis" in rec["text"]
     assert "@mikasa_bot" in rec["text"]
@@ -663,7 +667,101 @@ async def test_on_media_too_large_file_rejected(config, db):
     assert "terlalu besar" in api.live_messages()[-1]["text"]
 
 
-async def test_extract_media_pdf_and_unsupported(config, db):
+def _docx_bytes(line: str) -> bytes:
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body><w:p><w:r><w:t>{line}</w:t></w:r></w:p></w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", xml)
+    return buffer.getvalue()
+
+
+async def test_on_media_text_and_docx_extracted_as_prompt(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Ringkasan file."])
+    bot, _ = make_bot(config, db, gemini)
+    ctx = make_context(api)
+
+    csv_msg = FakeMessage(api, text=None)
+    ctx.bot.files["t1"] = "nama,nilai\nAni,90\n".encode()
+    csv_msg.document = SimpleNamespace(
+        file_id="t1",
+        file_size=20,
+        mime_type="text/csv",
+        file_name="nilai.csv",
+    )
+    csv_msg.caption = "ringkas dong"
+    await bot.on_media(SimpleNamespace(effective_message=csv_msg), ctx)  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["attachments"] is None
+    assert '[Isi file "nilai.csv"' in call["prompt"]
+    assert "nama,nilai\nAni,90" in call["prompt"]
+    assert call["prompt"].endswith("ringkas dong")
+    assert db.get_history(100, 10)[-2] == ("user", "[File: nilai.csv] ringkas dong")
+
+    docx_msg = FakeMessage(api, text=None)
+    ctx.bot.files["w1"] = _docx_bytes("Isi dokumen Word")
+    docx_msg.document = SimpleNamespace(
+        file_id="w1",
+        file_size=100,
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        file_name="surat.docx",
+    )
+    await bot.on_media(SimpleNamespace(effective_message=docx_msg), ctx)  # type: ignore[arg-type]
+
+    call = gemini.calls[1]
+    assert call["attachments"] is None
+    assert '[Isi file "surat.docx"' in call["prompt"]
+    assert "Isi dokumen Word" in call["prompt"]
+    assert "ringkas" in call["prompt"].lower()
+    assert db.get_history(100, 10)[-2] == ("user", "[Dokumen Word: surat.docx]")
+
+
+async def test_on_media_invalid_docx_shows_error(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["x"])
+    bot, _ = make_bot(config, db, gemini)
+    ctx = make_context(api)
+    ctx.bot.files["bad"] = b"bukan docx"
+    msg = FakeMessage(api, text=None)
+    msg.document = SimpleNamespace(
+        file_id="bad",
+        file_size=10,
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        file_name="rusak.docx",
+    )
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), ctx)  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert "tidak valid" in api.live_messages()[-1]["text"]
+
+
+async def test_on_media_empty_text_file_shows_error(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["x"])
+    bot, _ = make_bot(config, db, gemini)
+    ctx = make_context(api)
+    ctx.bot.files["empty"] = b"   \n"
+    msg = FakeMessage(api, text=None)
+    msg.document = SimpleNamespace(
+        file_id="empty",
+        file_size=5,
+        mime_type="text/plain",
+        file_name="kosong.txt",
+    )
+
+    await bot.on_media(SimpleNamespace(effective_message=msg), ctx)  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert "kosong" in api.live_messages()[-1]["text"]
+
+
+async def test_extract_media_pdf_docx_text_and_unsupported(config, db):
     api = FakeAPI()
     bot, _ = make_bot(config, db)
     ctx = make_context(api)
@@ -674,10 +772,42 @@ async def test_extract_media_pdf_and_unsupported(config, db):
     assert incoming.label == "Dokumen PDF"
     assert incoming.attachment is not None and incoming.attachment.mime_type == "application/pdf"
 
+    ctx.bot.files["d2"] = _docx_bytes("Halo dari Word")
     docx = FakeMessage(api, text=None)
-    docx.document = SimpleNamespace(file_id="d2", file_size=8, mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    docx.document = SimpleNamespace(
+        file_id="d2",
+        file_size=100,
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        file_name="dokumen.docx",
+    )
+    incoming = await bot._extract_media(ctx, docx)  # type: ignore[arg-type]
+    assert incoming.label == "Dokumen Word: dokumen.docx"
+    assert incoming.attachment is None
+    assert "Halo dari Word" in incoming.file_text
+    assert incoming.file_name == "dokumen.docx"
+
+    ctx.bot.files["t1"] = b"halo isi file"
+    txt = FakeMessage(api, text=None)
+    txt.document = SimpleNamespace(
+        file_id="t1",
+        file_size=13,
+        mime_type="application/octet-stream",
+        file_name="catatan.txt",
+    )
+    incoming = await bot._extract_media(ctx, txt)  # type: ignore[arg-type]
+    assert incoming.label == "File: catatan.txt"
+    assert incoming.attachment is None
+    assert incoming.file_text == "halo isi file"
+
+    unsupported = FakeMessage(api, text=None)
+    unsupported.document = SimpleNamespace(
+        file_id="z1",
+        file_size=8,
+        mime_type="application/zip",
+        file_name="arsip.zip",
+    )
     with pytest.raises(UserError):
-        await bot._extract_media(ctx, docx)  # type: ignore[arg-type]
+        await bot._extract_media(ctx, unsupported)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- helpers

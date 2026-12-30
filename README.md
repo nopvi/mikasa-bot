@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, dan suka bercanda; akun lain tetap galak. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, dan suka bercanda; akun lain tetap galak. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dokumen Word (`.docx`), file teks (`.txt`, `.md`, `.csv`, `.json`, dll.), dan membuat gambar dengan AI.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
@@ -11,7 +11,7 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 
 - **Ngobrol dengan NVIDIA + akses web** — model utama NVIDIA (vision-language) menjawab dengan streaming (pesan diedit bertahap seperti sedang mengetik), bisa memanggil tool `web_search` dan `baca_url` saat butuh informasi terkini atau tautan dari pengguna. Konteks percakapan tersimpan di SQLite per chat, dan `/reset` memulai ulang.
 - **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
-- **Multimodal** — kirim atau reply foto, pesan suara (voice note), atau dokumen PDF; Mikasa akan memahami isinya.
+- **Multimodal** — kirim atau reply foto, pesan suara (voice note), dokumen PDF, dokumen Word (`.docx`), atau file teks (`.txt`, `.md`, `.csv`, `.json`, kode, dll.); Mikasa akan memahami isinya. File teks dan `.docx` diekstrak jadi teks (maksimal 40.000 karakter per file) lalu diproses seperti pertanyaan biasa.
 - **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
 - **Pesan panjang** — jawaban panjang dipecah otomatis menjadi beberapa pesan (batas 4096 karakter Telegram, termasuk emoji).
 - **`/gambar`** — buat gambar dari deskripsi, atau edit gambar dengan me-reply foto lalu `/gambar <instruksi>`.
@@ -210,7 +210,7 @@ curl -i -X POST http://localhost:8787/webhook \
 
 ### Di chat pribadi
 
-Kirim pesan apa saja. Kirim foto/voice note/PDF (dengan atau tanpa caption) untuk dianalisis.
+Kirim pesan apa saja. Kirim foto, voice note, PDF, dokumen Word (`.docx`), atau file teks seperti `.txt`, `.md`, `.csv`, `.json` (dengan atau tanpa caption) untuk dianalisis.
 
 ### Di grup
 
@@ -309,6 +309,7 @@ mikasa-bot/
 ├── mikasa/
 │   ├── config.py              # Semua konfigurasi .env + validasi
 │   ├── db.py                  # Riwayat chat (SQLite)
+│   ├── files.py               # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   ├── formatting.py          # Markdown → HTML Telegram + pemecah pesan
 │   ├── gemini.py              # Pembungkus google-genai: streaming chat, gambar, error
 │   ├── nvidia.py              # Klien NVIDIA NIM: streaming SSE + tool loop web + gambar
@@ -320,6 +321,7 @@ mikasa-bot/
 │   ├── src/
 │   │   ├── index.ts           # Worker fetch (/webhook, /health) + Durable Object ChatSession
 │   │   ├── handlers.ts        # Handler Telegram: command, teks, media, streaming
+│   │   ├── files.ts           # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   │   ├── formatting.ts      # Markdown → HTML Telegram + pemecah pesan
 │   │   ├── gemini.ts          # Klien Gemini REST: streaming SSE, gambar, error
 │   │   ├── nvidia.ts          # Klien NVIDIA REST: streaming SSE + tool loop web
@@ -347,7 +349,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 169 tes: formatting, konfigurasi, database, Gemini, NVIDIA, web, router, handler
+pytest            # 179 tes: formatting, konfigurasi, database, file, Gemini, NVIDIA, web, router, handler
 ```
 
 Versi Cloudflare Worker:
@@ -355,7 +357,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (192 tes)
+npm run check     # tsc --noEmit + vitest (200 tes)
 ```
 
 Dependensi utama yang dipakai:
