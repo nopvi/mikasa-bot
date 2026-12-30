@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, tapi tetap akurat. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, dan suka satir pedas, tapi tetap akurat. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
@@ -181,7 +181,7 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
 | `MAX_MEDIA_MB` | `15` | Ukuran maksimal media yang diunduh (maks 20 MB). Di Worker, media di-base64 di memori Durable Object; turunkan bila perlu. |
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
-| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar)_ | Opsional; timpa instruksi sistem/persona. |
+| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar, sarkas & satir)_ | Opsional; timpa instruksi sistem/persona. |
 | `TELEGRAM_API_BASE` / `GEMINI_API_BASE` | endpoint resmi | Opsional, untuk pengujian/proxy. |
 
 `MAX_CONCURRENT_REQUESTS`, `DB_PATH`, dan `LOG_LEVEL` hanya untuk versi Python; Worker memproses update per chat secara berurutan di Durable Object.
@@ -261,12 +261,12 @@ Contoh:
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
 | `DB_PATH` | `data/mikasa.db` | Lokasi database SQLite riwayat chat. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`. |
-| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar)_ | Instruksi sistem/persona; kosongkan untuk default. |
+| `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar, sarkas & satir)_ | Instruksi sistem/persona; kosongkan untuk default. |
 
 Untuk mengubah persona, contoh:
 
 ```env
-SYSTEM_PROMPT=Kamu adalah Mikasa, asisten AI yang ketus, blak-blakan, dan selalu menjawab singkat dalam Bahasa Indonesia.
+SYSTEM_PROMPT=Kamu adalah Mikasa, asisten AI yang ketus, sarkastis, suka satir, dan selalu menjawab singkat dalam Bahasa Indonesia.
 ```
 
 ## 🧠 Model & Kuota

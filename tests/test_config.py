@@ -44,6 +44,8 @@ def test_minimal_config_defaults():
     assert config.system_prompt == DEFAULT_SYSTEM_PROMPT
     assert "Mikasa Ackerman" in config.system_prompt
     assert "mode kasar" in config.system_prompt
+    assert "sarkastis" in config.system_prompt
+    assert "satir" in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
     assert config.max_history_messages == 20
