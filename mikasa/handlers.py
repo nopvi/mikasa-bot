@@ -43,6 +43,10 @@ CAPTION_LIMIT = 1000
 
 # Akun pemilik bot: setiap kali di-tag di grup, Mikasa ikut nimbrung.
 _OWNER_USERNAME = "AnothernopV"
+OTHER_SENDER_MARKER = (
+    "[Pengirim: akun lain (BUKAN @AnothernopV) - wajib galak, kasar, sarkastis, dan satir; "
+    'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut] '
+)
 
 # ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 _ANONYMOUS_ADMIN_ID = 1087968824
@@ -185,7 +189,7 @@ class MikasaBot:
                 f'suka bercanda; sebut "sayang" maksimal dua kali dan pakai "kamu" untuk dia; '
                 f"jangan sebut pemilik, jangan kasar; jawab runtut, jangan mengulang kalimat] {prompt}"
             )
-        return prompt
+        return f"{OTHER_SENDER_MARKER}{prompt}"
 
     def _should_respond(self, message: Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:

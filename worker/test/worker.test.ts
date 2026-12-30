@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RawEnv } from "../src/config";
 import { ChatSession, HEALTH_PATH, SECRET_HEADER, WEBHOOK_PATH, type Env } from "../src/index";
+import { OTHER_SENDER_MARKER } from "../src/handlers";
 import { ChatStore } from "../src/store";
 import { SqliteStorage, baseEnv, makeMessage, makeUpdate } from "./helpers";
 
@@ -377,7 +378,9 @@ describe("ChatSession Durable Object", () => {
       "https://gemini.test/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
     );
     expect(geminiCalls[0].headers.get("x-goog-api-key")).toBe("fake-gemini-key");
-    expect(geminiCalls[0].body.contents).toEqual([{ role: "user", parts: [{ text: "halo" }] }]);
+    expect(geminiCalls[0].body.contents).toEqual([
+      { role: "user", parts: [{ text: OTHER_SENDER_MARKER + "halo" }] },
+    ]);
 
     // Menjalankan alarm lagi tanpa antrean tidak melakukan apa-apa.
     const callsBefore = telegramCalls.length;

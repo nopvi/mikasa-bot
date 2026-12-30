@@ -21,7 +21,7 @@ from mikasa.gemini import (
     GeminiRateLimitError,
     ImageResult,
 )
-from mikasa.handlers import THINKING_TEXT, MikasaBot, UserError
+from mikasa.handlers import OTHER_SENDER_MARKER, THINKING_TEXT, MikasaBot, UserError
 
 
 # ------------------------------------------------------------------ fakes
@@ -520,7 +520,7 @@ async def test_on_text_private_responds(config, db):
 
     await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
 
-    assert gemini.calls[0]["prompt"] == "halo mikasa"
+    assert gemini.calls[0]["prompt"] == OTHER_SENDER_MARKER + "halo mikasa"
     assert db.get_history(100, 10)[-2:] == [("user", "halo mikasa"), ("model", "Hai juga!")]
 
 
@@ -537,12 +537,14 @@ async def test_on_text_owner_gets_playful_prompt_marker(config, db):
         gemini.calls[0]["prompt"]
         == '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali dan pakai "kamu" untuk dia; jangan sebut pemilik, jangan kasar; jawab runtut, jangan mengulang kalimat] halo mikasa'
     )
+    assert OTHER_SENDER_MARKER not in gemini.calls[0]["prompt"]
     assert db.get_history(100, 10)[-2] == ("user", "halo mikasa")
 
     other = FakeMessage(api, text="halo mikasa")
     other.from_user.username = "bukan_owner"
     await bot.on_text(SimpleNamespace(effective_message=other), make_context(api))  # type: ignore[arg-type]
-    assert gemini.calls[1]["prompt"] == "halo mikasa"
+    assert gemini.calls[1]["prompt"] == OTHER_SENDER_MARKER + "halo mikasa"
+    assert "BUKAN @AnothernopV" in gemini.calls[1]["prompt"]
 
 
 async def test_on_text_group_only_when_mentioned_or_replied(config, db):
@@ -557,13 +559,13 @@ async def test_on_text_group_only_when_mentioned_or_replied(config, db):
 
     msg = FakeMessage(api, chat=group, text="@mikasa_bot halo")
     await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
-    assert gemini.calls[0]["prompt"] == "halo"
+    assert gemini.calls[0]["prompt"] == OTHER_SENDER_MARKER + "halo"
 
     msg = FakeMessage(api, chat=group, text="lanjut")
     msg.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=999, is_bot=True))
     await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
     assert len(gemini.calls) == 2
-    assert gemini.calls[1]["prompt"] == "lanjut"
+    assert gemini.calls[1]["prompt"] == OTHER_SENDER_MARKER + "lanjut"
 
 
 async def test_on_text_group_responds_when_owner_is_tagged(config, db):
@@ -574,7 +576,7 @@ async def test_on_text_group_responds_when_owner_is_tagged(config, db):
 
     msg = FakeMessage(api, chat=group, text="@AnothernopV sini lu")
     await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
-    assert gemini.calls[0]["prompt"] == "@AnothernopV sini lu"
+    assert gemini.calls[0]["prompt"] == OTHER_SENDER_MARKER + "@AnothernopV sini lu"
 
     lower = FakeMessage(api, chat=group, text="eh @anothernopv lagi apa?")
     await bot.on_text(SimpleNamespace(effective_message=lower), make_context(api))  # type: ignore[arg-type]
@@ -615,7 +617,7 @@ async def test_on_media_photo_with_caption(config, db):
     await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
 
     call = gemini.calls[0]
-    assert call["prompt"] == "apa ini?"
+    assert call["prompt"] == OTHER_SENDER_MARKER + "apa ini?"
     assert call["attachments"][0] == Attachment(data=b"FILEDATA", mime_type="image/jpeg")
     assert db.get_history(100, 10)[-2:] == [("user", "[Gambar] apa ini?"), ("model", "Itu gambar kucing.")]
 
@@ -630,7 +632,7 @@ async def test_on_media_voice_without_caption_uses_default_prompt(config, db):
     await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
 
     call = gemini.calls[0]
-    assert call["prompt"].startswith("Transkripsikan pesan suara")
+    assert call["prompt"].startswith(OTHER_SENDER_MARKER + "Transkripsikan pesan suara")
     assert call["attachments"][0].mime_type == "audio/ogg"
     assert db.get_history(100, 10)[-2] == ("user", "[Pesan suara]")
 
@@ -650,7 +652,7 @@ async def test_on_media_group_without_mention_ignored(config, db):
     msg.photo = [SimpleNamespace(file_id="p1", file_size=8)]
     msg.caption = "@mikasa_bot lihat ini"
     await bot.on_media(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
-    assert gemini.calls[0]["prompt"] == "lihat ini"
+    assert gemini.calls[0]["prompt"] == OTHER_SENDER_MARKER + "lihat ini"
     assert db.get_history(-500, 10)[-2] == ("user", "[Gambar] lihat ini")
 
 

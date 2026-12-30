@@ -5,6 +5,7 @@ import { GeminiError, GeminiImageError, GeminiRateLimitError, type ImageResult }
 import {
   DRAWING_TEXT,
   MAX_PREVIEW_CALLS,
+  OTHER_SENDER_MARKER,
   THINKING_TEXT,
   UserError,
   parseCommand,
@@ -454,7 +455,7 @@ describe("text and media", () => {
 
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "halo mikasa" })));
 
-    expect(gemini.streamCalls[0].prompt).toBe("halo mikasa");
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + "halo mikasa");
     expect(store.getHistory(10).slice(-2)).toEqual([
       ["user", "halo mikasa"],
       ["model", "Hai juga!"],
@@ -478,6 +479,7 @@ describe("text and media", () => {
     expect(gemini.streamCalls[0].prompt).toBe(
       '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali dan pakai "kamu" untuk dia; jangan sebut pemilik, jangan kasar; jawab runtut, jangan mengulang kalimat] halo mikasa',
     );
+    expect(gemini.streamCalls[0].prompt).not.toContain(OTHER_SENDER_MARKER);
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "halo mikasa"]);
 
     await bot.handleUpdate(
@@ -488,7 +490,8 @@ describe("text and media", () => {
         }),
       ),
     );
-    expect(gemini.streamCalls[1].prompt).toBe("halo mikasa");
+    expect(gemini.streamCalls[1].prompt).toBe(OTHER_SENDER_MARKER + "halo mikasa");
+    expect(gemini.streamCalls[1].prompt).toContain("BUKAN @AnothernopV");
   });
 
   it("in groups only responds when mentioned or replied to", async () => {
@@ -510,7 +513,7 @@ describe("text and media", () => {
         }),
       ),
     );
-    expect(gemini.streamCalls[0].prompt).toBe("halo");
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + "halo");
 
     await bot.handleUpdate(
       makeUpdate(
@@ -526,7 +529,7 @@ describe("text and media", () => {
       ),
     );
     expect(gemini.streamCalls).toHaveLength(2);
-    expect(gemini.streamCalls[1].prompt).toBe("lanjut");
+    expect(gemini.streamCalls[1].prompt).toBe(OTHER_SENDER_MARKER + "lanjut");
   });
 
   it("chimes in when the owner is tagged in groups", async () => {
@@ -539,7 +542,7 @@ describe("text and media", () => {
     await bot.handleUpdate(
       makeUpdate(makeMessage({ chat: group, text: "@AnothernopV sini lu" })),
     );
-    expect(gemini.streamCalls[0].prompt).toBe("@AnothernopV sini lu");
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + "@AnothernopV sini lu");
 
     await bot.handleUpdate(
       makeUpdate(makeMessage({ chat: group, text: "eh @anothernopv lagi apa?" })),
@@ -612,7 +615,7 @@ describe("text and media", () => {
     );
 
     const call = gemini.streamCalls[0];
-    expect(call.prompt).toBe("apa ini?");
+    expect(call.prompt).toBe(OTHER_SENDER_MARKER + "apa ini?");
     expect(call.attachments).toEqual([
       { data: Buffer.from("FILEDATA").toString("base64"), mimeType: "image/jpeg" },
     ]);
@@ -638,7 +641,7 @@ describe("text and media", () => {
     );
 
     const call = gemini.streamCalls[0];
-    expect(call.prompt.startsWith("Transkripsikan pesan suara")).toBe(true);
+    expect(call.prompt.startsWith(OTHER_SENDER_MARKER + "Transkripsikan pesan suara")).toBe(true);
     expect(call.attachments?.[0].mimeType).toBe("audio/ogg");
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Pesan suara]"]);
   });
@@ -776,7 +779,7 @@ describe("text and media", () => {
         }),
       ),
     );
-    expect(gemini.streamCalls[0].prompt).toBe("lihat ini");
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + "lihat ini");
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Gambar] lihat ini"]);
   });
 
