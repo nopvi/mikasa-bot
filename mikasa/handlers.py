@@ -182,8 +182,8 @@ class MikasaBot:
         if self._is_owner_sender(message):
             return (
                 f'[Pengirim: @{_OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, '
-                f'suka bercanda; sapa "Halo sayang" dan panggil "sayang"; '
-                f"jangan sebut pemilik; jangan kasar] {prompt}"
+                f'suka bercanda; panggil "sayang" sewajarnya, gunakan "kamu", '
+                f"jangan sebut pemilik, jangan kasar; jawab runtut dan jangan mengulang kalimat] {prompt}"
             )
         return prompt
 

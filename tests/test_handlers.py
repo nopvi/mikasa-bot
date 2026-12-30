@@ -535,7 +535,7 @@ async def test_on_text_owner_gets_playful_prompt_marker(config, db):
 
     assert (
         gemini.calls[0]["prompt"]
-        == '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sapa "Halo sayang" dan panggil "sayang"; jangan sebut pemilik; jangan kasar] halo mikasa'
+        == '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; panggil "sayang" sewajarnya, gunakan "kamu", jangan sebut pemilik, jangan kasar; jawab runtut dan jangan mengulang kalimat] halo mikasa'
     )
     assert db.get_history(100, 10)[-2] == ("user", "halo mikasa")
 

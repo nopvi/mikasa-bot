@@ -232,8 +232,8 @@ export class MikasaBot {
     if (!this.isOwnerSender(message)) return prompt;
     return (
       `[Pengirim: @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
-      `suka bercanda; sapa "Halo sayang" dan panggil "sayang"; ` +
-      `jangan sebut pemilik; jangan kasar] ${prompt}`
+      `suka bercanda; panggil "sayang" sewajarnya, gunakan "kamu", ` +
+      `jangan sebut pemilik, jangan kasar; jawab runtut dan jangan mengulang kalimat] ${prompt}`
     );
   }
 

@@ -476,7 +476,7 @@ describe("text and media", () => {
       ),
     );
     expect(gemini.streamCalls[0].prompt).toBe(
-      '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sapa "Halo sayang" dan panggil "sayang"; jangan sebut pemilik; jangan kasar] halo mikasa',
+      '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; panggil "sayang" sewajarnya, gunakan "kamu", jangan sebut pemilik, jangan kasar; jawab runtut dan jangan mengulang kalimat] halo mikasa',
     );
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "halo mikasa"]);
 

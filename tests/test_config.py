@@ -67,6 +67,8 @@ def test_minimal_config_defaults():
     assert "suka bercanda" in config.system_prompt
     assert "Pengirim: @AnothernopV" in config.system_prompt
     assert "Halo sayang" in config.system_prompt
+    assert "maksimal dua kali" in config.system_prompt
+    assert "runtut" in config.system_prompt
     assert "Pemilik bot" not in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
