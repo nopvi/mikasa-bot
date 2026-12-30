@@ -215,7 +215,7 @@ describe("buildProviderChain", () => {
     expect(text).toBe("Dari Gemini");
     expect(calls.slice(0, 3).map((call) => call.model)).toEqual([
       "nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "nvidia/nemotron-3-ultra-550b-a55b",
       "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     ]);
     expect(calls[3].url).toContain("/models/gemini-3.5-flash-lite:streamGenerateContent");

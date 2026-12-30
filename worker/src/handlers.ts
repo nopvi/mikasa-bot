@@ -237,7 +237,8 @@ export class MikasaBot {
       `[Pengirim: @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
       `suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; ` +
       `jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, ` +
-      `wajib kasar dan tanpa kata "sayang"; jawab runtut, jangan mengulang kalimat] ${prompt}`
+      `wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; ` +
+      `jawab runtut, jangan mengulang kalimat] ${prompt}`
     );
   }
 

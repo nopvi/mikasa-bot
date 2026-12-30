@@ -176,7 +176,7 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `AGNES_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari Agnes (5–600 detik); streaming panjang tetap jalan selama data mengalir. |
 | `AGNES_ENABLE_THINKING` | `false` | Mode berpikir Agnes. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti. |
 | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language) untuk ngobrol + akses web. |
-| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan (khusus teks, dipisah koma). |
+| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan (khusus teks, dipisah koma). |
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA (opsional). |
 | `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `NVIDIA_ENABLE_THINKING` | `false` | Mode berpikir model NVIDIA. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti untuk soal rumit. |
@@ -261,7 +261,7 @@ Contoh:
 | `AGNES_ENABLE_THINKING` | `false` | Mode berpikir Agnes. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti. |
 | `NVIDIA_API_KEY` | _(kosong)_ | API key NVIDIA; isi untuk mengaktifkan model cadangan + akses web. |
 | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model utama NVIDIA (vision-language). |
-| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan khusus teks (dipisah koma; alias tunggal `NVIDIA_FALLBACK_MODEL`). |
+| `NVIDIA_FALLBACK_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Model NVIDIA cadangan khusus teks (dipisah koma; alias tunggal `NVIDIA_FALLBACK_MODEL`). |
 | `NVIDIA_API_BASE` | `https://integrate.api.nvidia.com` | Endpoint NVIDIA. |
 | `NVIDIA_TIMEOUT_SECONDS` | `90` | Batas waktu jeda tanpa data dari NVIDIA (5–600 detik); streaming panjang tetap jalan selama potongan data terus mengalir. |
 | `NVIDIA_ENABLE_THINKING` | `false` | Mode berpikir model NVIDIA. `false` = jawaban cepat (disarankan); `true` = lebih lambat tapi lebih teliti untuk soal rumit. |
@@ -297,7 +297,7 @@ Urutan otomatis (tanpa perintah `/model`):
 1. **Model Agnes utama** — `agnes-3.0-flash` (teks + gambar). Dengan `ENABLE_WEB_SEARCH=true`, model ini punya tool `web_search` (DuckDuckGo Lite → Bing RSS → Wikipedia API) dan `baca_url` (GitHub API, ringkasan Wikipedia, atau ekstraksi teks HTML; tautan dari pesan pengguna juga di-prefetch otomatis).
 2. **Model Agnes cadangan** — `agnes-2.5-flash`.
 3. **Model NVIDIA utama** — `nvidia/nemotron-3.5-super-vl-120b-a12b` (vision-language, bisa teks + gambar, dengan tool web yang sama).
-4. **Model NVIDIA cadangan** — `nvidia/nemotron-3.5-lightning-30b-a3b` lalu `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (khusus teks, tanpa lampiran).
+4. **Model NVIDIA cadangan** — `nvidia/nemotron-3-ultra-550b-a55b` lalu `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (khusus teks, tanpa lampiran).
 5. **Gemini** — `gemini-3.5-flash-lite` sebagai fallback terakhir untuk semua jenis lampiran.
 
 Bot hanya berpindah model selama **belum ada teks jawaban** yang dikirim ke pengguna. Lampiran audio/PDF langsung ke Gemini, dan `/gambar` selalu memakai model gambar Gemini (umumnya butuh **billing aktif**; kalau belum tersedia bot menjelaskan lewat pesan). Jika `AGNES_API_KEY` kosong, Agnes dilewati; jika `NVIDIA_API_KEY` juga kosong, rantai otomatis memakai Gemini saja.

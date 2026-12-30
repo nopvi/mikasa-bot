@@ -188,7 +188,8 @@ class MikasaBot:
                 f'[Pengirim: @{_OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, '
                 f'suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; '
                 f"jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, "
-                f'wajib kasar dan tanpa kata "sayang"; jawab runtut, jangan mengulang kalimat] {prompt}'
+                f'wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; '
+                f"jawab runtut, jangan mengulang kalimat] {prompt}"
             )
         return f"{OTHER_SENDER_MARKER}{prompt}"
 

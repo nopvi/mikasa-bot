@@ -535,7 +535,7 @@ async def test_on_text_owner_gets_playful_prompt_marker(config, db):
 
     assert (
         gemini.calls[0]["prompt"]
-        == '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, wajib kasar dan tanpa kata "sayang"; jawab runtut, jangan mengulang kalimat] halo mikasa'
+        == '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; jawab runtut, jangan mengulang kalimat] halo mikasa'
     )
     assert OTHER_SENDER_MARKER not in gemini.calls[0]["prompt"]
     assert db.get_history(100, 10)[-2] == ("user", "halo mikasa")
