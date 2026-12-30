@@ -11,6 +11,9 @@ export const DEFAULT_NVIDIA_FALLBACK_MODELS = [
   "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
 ];
 export const DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com";
+export const DEFAULT_AGNES_MODEL = "agnes-3.0-flash";
+export const DEFAULT_AGNES_FALLBACK_MODELS = ["agnes-2.5-flash"];
+export const DEFAULT_AGNES_API_BASE = "https://apihub.agnes-ai.com";
 
 export const DEFAULT_SYSTEM_PROMPT =
   "Kamu adalah Mikasa, asisten AI di Telegram dengan gaya bicara Mikasa Ackerman dari Attack on Titan mode kasar: " +
@@ -56,6 +59,12 @@ export interface BotConfig {
   nvidiaApiBase: string;
   nvidiaTimeoutSeconds: number;
   nvidiaEnableThinking: boolean;
+  agnesApiKey: string;
+  agnesModel: string;
+  agnesFallbackModels: string[];
+  agnesApiBase: string;
+  agnesTimeoutSeconds: number;
+  agnesEnableThinking: boolean;
   enableWebSearch: boolean;
   enableImageGeneration: boolean;
   imageAdminOnly: boolean;
@@ -200,6 +209,17 @@ export function loadConfig(env: RawEnv): BotConfig {
     .map((item) => item.trim())
     .filter((item) => item && item !== nvidiaModel);
 
+  const agnesModel = getStr(env, "AGNES_MODEL", DEFAULT_AGNES_MODEL);
+  const agnesFallbackRaw =
+    raw(env, "AGNES_FALLBACK_MODELS") || raw(env, "AGNES_FALLBACK_MODEL");
+  const agnesFallbackModels = (
+    agnesFallbackRaw
+      ? agnesFallbackRaw.split(",")
+      : DEFAULT_AGNES_FALLBACK_MODELS
+  )
+    .map((item) => item.trim())
+    .filter((item) => item && item !== agnesModel);
+
   return {
     telegramBotToken: token,
     geminiApiKey: apiKey,
@@ -211,6 +231,12 @@ export function loadConfig(env: RawEnv): BotConfig {
     nvidiaApiBase: getStr(env, "NVIDIA_API_BASE", DEFAULT_NVIDIA_API_BASE).replace(/\/+$/, ""),
     nvidiaTimeoutSeconds: getFloat(env, "NVIDIA_TIMEOUT_SECONDS", 90, { minimum: 5, maximum: 600 }),
     nvidiaEnableThinking: getBool(env, "NVIDIA_ENABLE_THINKING", false),
+    agnesApiKey: raw(env, "AGNES_API_KEY"),
+    agnesModel,
+    agnesFallbackModels: [...new Set(agnesFallbackModels)],
+    agnesApiBase: getStr(env, "AGNES_API_BASE", DEFAULT_AGNES_API_BASE).replace(/\/+$/, ""),
+    agnesTimeoutSeconds: getFloat(env, "AGNES_TIMEOUT_SECONDS", 90, { minimum: 5, maximum: 600 }),
+    agnesEnableThinking: getBool(env, "AGNES_ENABLE_THINKING", false),
     enableWebSearch: getBool(env, "ENABLE_WEB_SEARCH", true),
     enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
     imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),

@@ -159,14 +159,36 @@ function extractErrorInfo(raw: string): { message: string; status: string; code:
   }
 }
 
+export interface OpenAiProviderConfig {
+  name: string;
+  keyEnv: string;
+  apiKey: string;
+  apiBase: string;
+  defaultModel: string;
+  timeoutSeconds: number;
+  enableThinking: boolean;
+}
+
 export class NvidiaClient implements GeminiApi {
   private readonly fetchImpl: typeof fetch;
+  private readonly provider: OpenAiProviderConfig;
 
   constructor(
     private readonly config: BotConfig,
     opts: { fetchImpl?: typeof fetch } = {},
+    provider?: OpenAiProviderConfig,
   ) {
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.provider =
+      provider ?? {
+        name: "NVIDIA",
+        keyEnv: "NVIDIA_API_KEY",
+        apiKey: config.nvidiaApiKey,
+        apiBase: config.nvidiaApiBase,
+        defaultModel: config.nvidiaModel,
+        timeoutSeconds: config.nvidiaTimeoutSeconds,
+        enableThinking: config.nvidiaEnableThinking,
+      };
   }
 
   systemInstruction(now: Date = new Date()): string {
@@ -179,7 +201,7 @@ export class NvidiaClient implements GeminiApi {
   // supaya jawaban panjang yang terus mengalir tidak dipotong di tengah jalan.
   private idleTimeout(): { controller: AbortController; bump: () => void; clear: () => void } {
     const controller = new AbortController();
-    const delayMs = Math.max(1, this.config.nvidiaTimeoutSeconds * 1000);
+    const delayMs = Math.max(1, this.provider.timeoutSeconds * 1000);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clear = (): void => {
       if (timer !== undefined) {
@@ -242,7 +264,7 @@ export class NvidiaClient implements GeminiApi {
       for (const attachment of files) {
         if (!attachment.mimeType.toLowerCase().startsWith("image/")) {
           throw new NvidiaError(
-            "Model NVIDIA di sini hanya mendukung lampiran gambar.",
+            `Model ${this.provider.name} di sini hanya mendukung lampiran gambar.`,
             "unsupported",
           );
         }
@@ -303,11 +325,12 @@ export class NvidiaClient implements GeminiApi {
     const detail = `code=${code} status=${apiStatus} message=${message}`;
     const lower = message.toLowerCase();
     const status = apiStatus.toLowerCase();
-    console.warn(`[mikasa] NVIDIA API error (model=${model}): ${detail}`);
+    const provider = this.provider.name;
+    console.warn(`[mikasa] ${provider} API error (model=${model}): ${detail}`);
 
     if (code === 429 || status === "too_many_requests" || lower.includes("rate limit") || lower.includes("quota")) {
       return new NvidiaError(
-        "Model NVIDIA sedang kena rate limit. Aku coba model lain dulu ya.",
+        `Model ${provider} sedang kena rate limit. Aku coba model lain dulu ya.`,
         "rate_limit",
         detail,
         code,
@@ -315,7 +338,7 @@ export class NvidiaClient implements GeminiApi {
     }
     if (code === 401 || code === 403 || lower.includes("invalid api key") || lower.includes("unauthorized")) {
       return new NvidiaError(
-        "API key NVIDIA ditolak. Periksa kembali NVIDIA_API_KEY ya.",
+        `API key ${provider} ditolak. Periksa kembali ${this.provider.keyEnv} ya.`,
         "auth",
         detail,
         code,
@@ -323,7 +346,7 @@ export class NvidiaClient implements GeminiApi {
     }
     if (code === 404 || lower.includes("not found for account") || lower.includes("function") && lower.includes("not found")) {
       return new NvidiaError(
-        `Model NVIDIA ${model} tidak ditemukan atau tidak tersedia untuk API key ini.`,
+        `Model ${provider} ${model} tidak ditemukan atau tidak tersedia untuk API key ini.`,
         "model",
         detail,
         code,
@@ -331,10 +354,10 @@ export class NvidiaClient implements GeminiApi {
     }
     if (code === 400 || code === 422) {
       if (lower.includes("safety") || lower.includes("content moderation")) {
-        return new NvidiaError("Permintaan ditolak filter keamanan NVIDIA.", "blocked", detail, code);
+        return new NvidiaError(`Permintaan ditolak filter keamanan ${provider}.`, "blocked", detail, code);
       }
       return new NvidiaError(
-        "Permintaan ditolak oleh NVIDIA (format tidak didukung atau model tidak tersedia).",
+        `Permintaan ditolak oleh ${provider} (format tidak didukung atau model tidak tersedia).`,
         "bad_request",
         detail,
         code,
@@ -342,7 +365,7 @@ export class NvidiaClient implements GeminiApi {
     }
     if (code === 402 || lower.includes("payment") || lower.includes("credit")) {
       return new NvidiaError(
-        "Kredit/akses NVIDIA untuk model ini sedang tidak tersedia.",
+        `Kredit/akses ${provider} untuk model ini sedang tidak tersedia.`,
         "auth",
         detail,
         code,
@@ -350,17 +373,17 @@ export class NvidiaClient implements GeminiApi {
     }
     if (code === 503 && (lower.includes("safety") || lower.includes("screening"))) {
       return new NvidiaError(
-        "Layanan pemeriksaan keamanan NVIDIA sedang tidak tersedia.",
+        `Layanan pemeriksaan keamanan ${provider} sedang tidak tersedia.`,
         "server",
         detail,
         code,
       );
     }
     if (code >= 500) {
-      return new NvidiaError("Server NVIDIA sedang sibuk atau bermasalah.", "server", detail, code);
+      return new NvidiaError(`Server ${provider} sedang sibuk atau bermasalah.`, "server", detail, code);
     }
     return new NvidiaError(
-      "Terjadi kendala saat menghubungi NVIDIA.",
+      `Terjadi kendala saat menghubungi ${provider}.`,
       "unknown",
       detail,
       code,
@@ -370,14 +393,15 @@ export class NvidiaClient implements GeminiApi {
   private translateException(exc: unknown, model: string): NvidiaError {
     if (exc instanceof NvidiaError) return exc;
     const name = (exc as { name?: string } | null)?.name ?? "";
+    const provider = this.provider.name;
     if (name === "AbortError" || name === "TimeoutError") {
-      return new NvidiaError("NVIDIA terlalu lama merespons (timeout).", "timeout", String(exc));
+      return new NvidiaError(`${provider} terlalu lama merespons (timeout).`, "timeout", String(exc));
     }
     if (exc instanceof TypeError) {
-      return new NvidiaError("Koneksi ke NVIDIA sedang bermasalah.", "network", String(exc));
+      return new NvidiaError(`Koneksi ke ${provider} sedang bermasalah.`, "network", String(exc));
     }
-    console.warn(`[mikasa] NVIDIA error (model=${model}): ${String(exc)}`);
-    return new NvidiaError("Terjadi kendala tak terduga saat menghubungi NVIDIA.", "unknown", String(exc));
+    console.warn(`[mikasa] ${provider} error (model=${model}): ${String(exc)}`);
+    return new NvidiaError(`Terjadi kendala tak terduga saat menghubungi ${provider}.`, "unknown", String(exc));
   }
 
   private async *streamRound(
@@ -393,9 +417,9 @@ export class NvidiaClient implements GeminiApi {
       temperature: 0.6,
       top_p: 0.9,
     };
-    // Model Nemotron 3.5 mengeluarkan reasoning sebelum jawaban kalau thinking
-    // aktif; mematikannya membuat token pertama muncul dalam hitungan detik.
-    if (!this.config.nvidiaEnableThinking) {
+    // Model reasoning (Nemotron 3.5 / Agnes) mengeluarkan reasoning sebelum
+    // jawaban kalau thinking aktif; mematikannya membuat token pertama cepat.
+    if (!this.provider.enableThinking) {
       body.chat_template_kwargs = { enable_thinking: false };
     }
     if (this.config.enableWebSearch) {
@@ -406,10 +430,10 @@ export class NvidiaClient implements GeminiApi {
     const { controller, bump, clear } = this.idleTimeout();
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.config.nvidiaApiBase}/v1/chat/completions`, {
+      response = await this.fetchImpl(`${this.provider.apiBase}/v1/chat/completions`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${this.config.nvidiaApiKey}`,
+          authorization: `Bearer ${this.provider.apiKey}`,
           "content-type": "application/json",
           accept: "text/event-stream",
         },
@@ -560,7 +584,7 @@ export class NvidiaClient implements GeminiApi {
       .filter((call) => call.function.name);
     if (!content && !calls.length) {
       throw new NvidiaError(
-        `Model NVIDIA ${model} tidak memberi jawaban.`,
+        `Model ${this.provider.name} ${model} tidak memberi jawaban.`,
         "empty",
       );
     }
@@ -568,7 +592,7 @@ export class NvidiaClient implements GeminiApi {
   }
 
   async *streamReply(options: StreamReplyOptions): AsyncGenerator<string, void, unknown> {
-    const model = options.model || this.config.nvidiaModel;
+    const model = options.model || this.provider.defaultModel;
     const linkContext = await this.buildLinkContext(options.prompt);
     const messages = this.buildMessages(options.history, options.prompt, options.attachments, linkContext);
 
@@ -591,7 +615,7 @@ export class NvidiaClient implements GeminiApi {
 
       if (!result.toolCalls.length) {
         if (!emitted) {
-          throw new NvidiaError(`Model NVIDIA ${model} tidak memberi jawaban.`, "empty");
+          throw new NvidiaError(`Model ${this.provider.name} ${model} tidak memberi jawaban.`, "empty");
         }
         return;
       }
@@ -616,14 +640,14 @@ export class NvidiaClient implements GeminiApi {
       if (toolCallCount > 8) break;
     }
     if (!emitted) {
-      throw new NvidiaError(`Model NVIDIA ${model} tidak memberi jawaban akhir.`, "empty");
+      throw new NvidiaError(`Model ${this.provider.name} ${model} tidak memberi jawaban akhir.`, "empty");
     }
   }
 
   async generateImage(_options: { prompt: string; reference?: Attachment | null }): Promise<ImageResult> {
     throw new GeminiImageError(
       "Pembuatan gambar hanya didukung lewat model gambar Gemini.",
-      "NvidiaClient tidak mendukung generateImage",
+      `${this.provider.name} tidak mendukung generateImage`,
     );
   }
 }

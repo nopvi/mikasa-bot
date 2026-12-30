@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .agnes import AgnesService
 from .config import Config
 from .gemini import Attachment, GeminiError, GeminiService, ImageResult
 from .nvidia import NvidiaService
@@ -132,9 +133,25 @@ def build_provider_chain(
     *,
     gemini: GeminiService | None = None,
     nvidia: NvidiaService | None = None,
+    agnes: AgnesService | None = None,
 ) -> ModelRouter:
     gemini_service = gemini or GeminiService(config)
     candidates: list[ModelCandidate] = []
+
+    if config.agnes_api_key:
+        agnes_service = agnes or AgnesService(config)
+        # Model Agnes bisa membaca teks maupun gambar.
+        for agnes_model in (config.agnes_model, *config.agnes_fallback_models):
+            candidates.append(
+                ModelCandidate(
+                    provider="agnes",
+                    model=agnes_model,
+                    client=agnes_service,
+                    supports=lambda attachments: all(
+                        _is_image_attachment(item) for item in attachments
+                    ),
+                )
+            )
 
     if config.nvidia_api_key:
         nvidia_service = nvidia or NvidiaService(config)

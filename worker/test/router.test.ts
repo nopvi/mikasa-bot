@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+import {
+  DEFAULT_AGNES_FALLBACK_MODELS,
+  DEFAULT_AGNES_MODEL,
+  DEFAULT_NVIDIA_FALLBACK_MODELS,
+  DEFAULT_NVIDIA_MODEL,
+} from "../src/config";
 import { GeminiError, type Attachment, type GeminiApi, type ImageResult, type StreamReplyOptions } from "../src/gemini";
 import { NvidiaError } from "../src/nvidia";
 import { ModelRouter, buildProviderChain, type ModelCandidate } from "../src/router";
@@ -286,6 +292,96 @@ describe("buildProviderChain", () => {
     expect(calls.filter((url) => url.startsWith("https://nv.test/"))).toHaveLength(1);
     expect(calls[calls.length - 1]).toContain("https://gemini.test/v1beta/models/");
     expect(warn).toHaveBeenCalled();
+  });
+
+  it("prefers Agnes primary, Agnes fallback, NVIDIA models, then Gemini", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const calls: Array<{ url: string; model?: string }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ url, model: body.model });
+      if (url.startsWith("https://agnes.test/")) {
+        return new Response(JSON.stringify({ error: { message: "rate limit exceeded", code: 429 } }), {
+          status: 429,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://nv.test/")) {
+        return new Response(JSON.stringify({ message: "server error" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("https://gemini.test/")) return geminiSse("Dari Gemini");
+      return new Response("not found", { status: 404 });
+    };
+    const config = makeConfig(
+      {
+        agnesApiKey: "sk-agnes-x",
+        nvidiaApiKey: "nvapi-x",
+        agnesApiBase: "https://agnes.test",
+        nvidiaApiBase: "https://nv.test",
+      },
+      { GEMINI_API_BASE: "https://gemini.test" },
+    );
+    const router = buildProviderChain(config, { fetchImpl });
+    const text = await collect(router.streamReply({ model: "x", history: [], prompt: "Halo" }));
+
+    expect(text).toBe("Dari Gemini");
+    expect(calls.slice(0, 5).map((call) => call.model)).toEqual([
+      DEFAULT_AGNES_MODEL,
+      DEFAULT_AGNES_FALLBACK_MODELS[0],
+      DEFAULT_NVIDIA_MODEL,
+      DEFAULT_NVIDIA_FALLBACK_MODELS[0],
+      DEFAULT_NVIDIA_FALLBACK_MODELS[1],
+    ]);
+    expect(calls[0].url).toBe("https://agnes.test/v1/chat/completions");
+    expect(calls[5].url).toContain("/models/gemini-3.5-flash-lite:streamGenerateContent");
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("uses Agnes primary for text and image attachments without calling fallbacks", async () => {
+    const calls: Array<{ url: string; body: Record<string, any> }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calls.push({ url, body: JSON.parse(String(init?.body)) });
+      if (url.startsWith("https://agnes.test/")) return nvidiaSse("Halo dari Agnes");
+      return new Response("tidak boleh dipanggil", { status: 500 });
+    };
+    const config = makeConfig(
+      {
+        agnesApiKey: "sk-agnes-x",
+        nvidiaApiKey: "nvapi-x",
+        agnesApiBase: "https://agnes.test",
+        nvidiaApiBase: "https://nv.test",
+      },
+      { GEMINI_API_BASE: "https://gemini.test" },
+    );
+    const router = buildProviderChain(config, { fetchImpl });
+
+    expect(await collect(router.streamReply({ model: "x", history: [], prompt: "Halo" }))).toBe(
+      "Halo dari Agnes",
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://agnes.test/v1/chat/completions");
+    expect(calls[0].body.model).toBe(DEFAULT_AGNES_MODEL);
+    expect(calls[0].body.chat_template_kwargs).toEqual({ enable_thinking: false });
+
+    calls.length = 0;
+    expect(
+      await collect(
+        router.streamReply({
+          model: "x",
+          history: [],
+          prompt: "Jelaskan gambar ini",
+          attachments: [{ data: "QUJD", mimeType: "image/jpeg" }],
+        }),
+      ),
+    ).toBe("Halo dari Agnes");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://agnes.test/v1/chat/completions");
+    expect(calls[0].body.messages[1].content[0].type).toBe("image_url");
   });
 
   it("delegates generateImage to Gemini", async () => {

@@ -6,6 +6,9 @@ import pytest
 
 from mikasa.config import (
     BASE_DIR,
+    DEFAULT_AGNES_API_BASE,
+    DEFAULT_AGNES_FALLBACK_MODELS,
+    DEFAULT_AGNES_MODEL,
     DEFAULT_IMAGE_MODEL,
     DEFAULT_MODEL,
     DEFAULT_NVIDIA_FALLBACK_MODELS,
@@ -38,6 +41,12 @@ def test_minimal_config_defaults():
     assert config.nvidia_api_base == "https://integrate.api.nvidia.com"
     assert config.nvidia_timeout_seconds == 90.0
     assert config.nvidia_enable_thinking is False
+    assert config.agnes_api_key == ""
+    assert config.agnes_model == DEFAULT_AGNES_MODEL
+    assert config.agnes_fallback_models == DEFAULT_AGNES_FALLBACK_MODELS
+    assert config.agnes_api_base == DEFAULT_AGNES_API_BASE
+    assert config.agnes_timeout_seconds == 90.0
+    assert config.agnes_enable_thinking is False
     assert config.enable_web_search is True
     assert config.enable_image_generation is True
     assert config.image_admin_only is True
@@ -101,6 +110,12 @@ def test_custom_values_parsed():
             NVIDIA_FALLBACK_MODELS="nvidia/model-a, nvidia/model-b,nvidia/model-utama",
             NVIDIA_TIMEOUT_SECONDS="20",
             NVIDIA_ENABLE_THINKING="true",
+            AGNES_API_KEY="sk-agnes-test",
+            AGNES_MODEL="agnes/model-utama",
+            AGNES_FALLBACK_MODELS="agnes/model-a, agnes/model-b,agnes/model-utama",
+            AGNES_API_BASE="https://agnes.test/",
+            AGNES_TIMEOUT_SECONDS="25",
+            AGNES_ENABLE_THINKING="true",
             ENABLE_WEB_SEARCH="false",
             ENABLE_IMAGE_GENERATION="false",
             IMAGE_ADMIN_ONLY="false",
@@ -125,6 +140,12 @@ def test_custom_values_parsed():
     assert config.nvidia_fallback_models == ("nvidia/model-a", "nvidia/model-b")
     assert config.nvidia_timeout_seconds == 20.0
     assert config.nvidia_enable_thinking is True
+    assert config.agnes_api_key == "sk-agnes-test"
+    assert config.agnes_model == "agnes/model-utama"
+    assert config.agnes_fallback_models == ("agnes/model-a", "agnes/model-b")
+    assert config.agnes_api_base == "https://agnes.test"
+    assert config.agnes_timeout_seconds == 25.0
+    assert config.agnes_enable_thinking is True
     assert config.enable_web_search is False
     assert config.enable_image_generation is False
     assert config.image_admin_only is False
@@ -163,6 +184,8 @@ def test_relative_db_path_resolved_against_base_dir():
         ("COOLDOWN_SECONDS", "abc", "angka"),
         ("MAX_CONCURRENT_REQUESTS", "0", "minimal 1"),
         ("NVIDIA_TIMEOUT_SECONDS", "1", "minimal 5"),
+        ("AGNES_TIMEOUT_SECONDS", "1", "minimal 5"),
+        ("AGNES_ENABLE_THINKING", "mungkin", "true/false"),
         ("ENABLE_WEB_SEARCH", "mungkin", "true/false"),
     ],
 )
@@ -175,6 +198,11 @@ def test_invalid_values_raise_config_error(key, value, fragment):
 def test_singular_nvidia_fallback_model_is_supported():
     config = Config.from_env(base_env(NVIDIA_FALLBACK_MODEL="nvidia/cadangan"))
     assert config.nvidia_fallback_models == ("nvidia/cadangan",)
+
+
+def test_singular_agnes_fallback_model_is_supported():
+    config = Config.from_env(base_env(AGNES_FALLBACK_MODEL="agnes/cadangan"))
+    assert config.agnes_fallback_models == ("agnes/cadangan",)
 
 
 def test_zero_max_output_tokens_means_none():

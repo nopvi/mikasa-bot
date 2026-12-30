@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 
-from mikasa.config import Config, DEFAULT_NVIDIA_FALLBACK_MODELS, DEFAULT_NVIDIA_MODEL
+from mikasa.config import (
+    DEFAULT_AGNES_FALLBACK_MODELS,
+    DEFAULT_AGNES_MODEL,
+    DEFAULT_NVIDIA_FALLBACK_MODELS,
+    DEFAULT_NVIDIA_MODEL,
+    Config,
+)
 from mikasa.gemini import Attachment, GeminiError, ImageResult
 from mikasa.nvidia import NvidiaError
 from mikasa.router import ModelCandidate, ModelRouter, build_provider_chain
@@ -226,6 +232,59 @@ def test_build_provider_chain_without_nvidia_key_only_uses_gemini():
     assert [(item.provider, item.model) for item in router._candidates] == [
         ("gemini", config.gemini_model)
     ]
+
+
+def test_build_provider_chain_puts_agnes_first_for_text_and_images():
+    config = make_config(agnes_api_key="sk-agnes-x")
+    gemini = FakeClient()
+    nvidia = FakeClient()
+    agnes = FakeClient()
+    router = build_provider_chain(
+        config,
+        gemini=gemini,  # type: ignore[arg-type]
+        nvidia=nvidia,  # type: ignore[arg-type]
+        agnes=agnes,  # type: ignore[arg-type]
+    )
+    assert [(item.provider, item.model) for item in router._candidates] == [
+        ("agnes", DEFAULT_AGNES_MODEL),
+        ("agnes", DEFAULT_AGNES_FALLBACK_MODELS[0]),
+        ("nvidia", DEFAULT_NVIDIA_MODEL),
+        ("nvidia", DEFAULT_NVIDIA_FALLBACK_MODELS[0]),
+        ("nvidia", DEFAULT_NVIDIA_FALLBACK_MODELS[1]),
+        ("gemini", config.gemini_model),
+    ]
+    agnes_primary, agnes_fallback = router._candidates[:2]
+    image = [Attachment(data=b"ABC", mime_type="image/jpeg")]
+    audio = [Attachment(data=b"ABC", mime_type="audio/ogg")]
+    assert agnes_primary.supports([]) is True
+    assert agnes_primary.supports(image) is True
+    assert agnes_primary.supports(audio) is False
+    assert agnes_fallback.supports([]) is True
+    assert agnes_fallback.supports(image) is True
+    assert agnes_fallback.supports(audio) is False
+
+
+async def test_provider_chain_falls_back_from_agnes_models_to_nvidia():
+    config = make_config(agnes_api_key="sk-agnes-x")
+    agnes = FakeClient(error=NvidiaError("rate limit", "rate_limit"))
+    nvidia = ModelScriptedNvidia({})
+    gemini = FakeClient(chunks=["Dari Gemini"])
+    router = build_provider_chain(
+        config,
+        gemini=gemini,  # type: ignore[arg-type]
+        nvidia=nvidia,  # type: ignore[arg-type]
+        agnes=agnes,  # type: ignore[arg-type]
+    )
+
+    text = await collect(router.stream_reply(model="x", history=[], prompt="Halo"))
+
+    assert text == "Halo dari NVIDIA"
+    assert [call["model"] for call in agnes.calls] == [
+        DEFAULT_AGNES_MODEL,
+        DEFAULT_AGNES_FALLBACK_MODELS[0],
+    ]
+    assert nvidia.calls == [DEFAULT_NVIDIA_MODEL]
+    assert gemini.calls == []
 
 
 class ModelScriptedNvidia:

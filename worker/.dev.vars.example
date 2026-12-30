@@ -3,7 +3,9 @@
 TELEGRAM_BOT_TOKEN=123456789:isi-token-bot-dari-BotFather
 GEMINI_API_KEY=isi-api-key-gemini
 NVIDIA_API_KEY=nvapi-isi-api-key-nvidia-disini
+AGNES_API_KEY=sk-isi-api-key-agnes-disini
 TELEGRAM_WEBHOOK_SECRET=ganti-dengan-string-acak-panjang
 TELEGRAM_API_BASE=https://api.telegram.org
 GEMINI_API_BASE=https://generativelanguage.googleapis.com
 NVIDIA_API_BASE=https://integrate.api.nvidia.com
+AGNES_API_BASE=https://apihub.agnes-ai.com

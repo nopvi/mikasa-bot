@@ -1,12 +1,13 @@
 // Pemilih model otomatis: coba provider/model sesuai prioritas dan pindah ke
 // kandidat berikutnya selama belum ada teks jawaban yang dikirim ke pengguna.
 
+import { AgnesClient } from "./agnes";
 import type { BotConfig } from "./config";
 import { GeminiClient, GeminiError, type Attachment, type GeminiApi, type ImageResult, type StreamReplyOptions } from "./gemini";
 import { NvidiaClient } from "./nvidia";
 
 export interface ModelCandidate {
-  provider: "nvidia" | "gemini";
+  provider: "agnes" | "nvidia" | "gemini";
   model: string;
   client: GeminiApi;
   supports(attachments: Attachment[]): boolean;
@@ -79,6 +80,19 @@ export function buildProviderChain(
 ): ModelRouter {
   const gemini = new GeminiClient(config, opts);
   const candidates: ModelCandidate[] = [];
+
+  if (config.agnesApiKey) {
+    const agnes = new AgnesClient(config, opts);
+    // Model Agnes bisa membaca teks maupun gambar.
+    for (const model of [config.agnesModel, ...config.agnesFallbackModels]) {
+      candidates.push({
+        provider: "agnes",
+        model,
+        client: agnes,
+        supports: (attachments) => attachments.every(isImageAttachment),
+      });
+    }
+  }
 
   if (config.nvidiaApiKey) {
     const nvidia = new NvidiaClient(config, opts);

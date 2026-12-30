@@ -20,6 +20,9 @@ DEFAULT_NVIDIA_FALLBACK_MODELS = (
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
 )
 DEFAULT_NVIDIA_API_BASE = "https://integrate.api.nvidia.com"
+DEFAULT_AGNES_MODEL = "agnes-3.0-flash"
+DEFAULT_AGNES_FALLBACK_MODELS = ("agnes-2.5-flash",)
+DEFAULT_AGNES_API_BASE = "https://apihub.agnes-ai.com"
 DEFAULT_TIMEZONE = "Asia/Jakarta"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -128,6 +131,12 @@ class Config:
     nvidia_api_base: str = DEFAULT_NVIDIA_API_BASE
     nvidia_timeout_seconds: float = 90.0
     nvidia_enable_thinking: bool = False
+    agnes_api_key: str = ""
+    agnes_model: str = DEFAULT_AGNES_MODEL
+    agnes_fallback_models: tuple[str, ...] = DEFAULT_AGNES_FALLBACK_MODELS
+    agnes_api_base: str = DEFAULT_AGNES_API_BASE
+    agnes_timeout_seconds: float = 90.0
+    agnes_enable_thinking: bool = False
     enable_web_search: bool = True
     enable_image_generation: bool = True
     image_admin_only: bool = True
@@ -207,6 +216,16 @@ class Config:
             dict.fromkeys(item for item in fallback_candidates if item and item != nvidia_model)
         )
 
+        agnes_model = _get_str(env, "AGNES_MODEL", DEFAULT_AGNES_MODEL)
+        agnes_fallback_raw = _raw(env, "AGNES_FALLBACK_MODELS") or _raw(env, "AGNES_FALLBACK_MODEL")
+        if agnes_fallback_raw:
+            agnes_fallback_candidates = [item.strip() for item in agnes_fallback_raw.split(",")]
+        else:
+            agnes_fallback_candidates = list(DEFAULT_AGNES_FALLBACK_MODELS)
+        agnes_fallback_models = tuple(
+            dict.fromkeys(item for item in agnes_fallback_candidates if item and item != agnes_model)
+        )
+
         return cls(
             telegram_bot_token=token,
             gemini_api_key=api_key,
@@ -220,6 +239,14 @@ class Config:
                 env, "NVIDIA_TIMEOUT_SECONDS", 90.0, minimum=5.0, maximum=600.0
             ),
             nvidia_enable_thinking=_get_bool(env, "NVIDIA_ENABLE_THINKING", False),
+            agnes_api_key=_raw(env, "AGNES_API_KEY"),
+            agnes_model=agnes_model,
+            agnes_fallback_models=agnes_fallback_models,
+            agnes_api_base=_get_str(env, "AGNES_API_BASE", DEFAULT_AGNES_API_BASE).rstrip("/"),
+            agnes_timeout_seconds=_get_float(
+                env, "AGNES_TIMEOUT_SECONDS", 90.0, minimum=5.0, maximum=600.0
+            ),
+            agnes_enable_thinking=_get_bool(env, "AGNES_ENABLE_THINKING", False),
             enable_web_search=_get_bool(env, "ENABLE_WEB_SEARCH", True),
             enable_image_generation=_get_bool(env, "ENABLE_IMAGE_GENERATION", True),
             image_admin_only=_get_bool(env, "IMAGE_ADMIN_ONLY", True),

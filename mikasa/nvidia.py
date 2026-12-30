@@ -102,6 +102,19 @@ class NvidiaError(GeminiError):
         self.status_code = status_code
 
 
+@dataclass(frozen=True)
+class ProviderSettings:
+    """Identitas & kredensial satu penyedia OpenAI-compatible."""
+
+    name: str
+    key_env: str
+    api_key: str
+    api_base: str
+    default_model: str
+    timeout_seconds: float
+    enable_thinking: bool
+
+
 @dataclass
 class _RoundResult:
     content: str
@@ -146,12 +159,30 @@ def _extract_error_info(raw: str) -> dict[str, Any]:
 
 
 class NvidiaService:
-    """Antarmuka async ke NVIDIA NIM: chat streaming + tool web, tanpa generate gambar."""
+    """Antarmuka async ke NVIDIA NIM (atau penyedia OpenAI-compatible lain):
+    chat streaming + tool web, tanpa generate gambar."""
 
-    def __init__(self, config: Config, client: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        config: Config,
+        client: httpx.AsyncClient | None = None,
+        *,
+        provider: ProviderSettings | None = None,
+    ):
         self._config = config
+        self._provider = provider or ProviderSettings(
+            name="NVIDIA",
+            key_env="NVIDIA_API_KEY",
+            api_key=config.nvidia_api_key,
+            api_base=config.nvidia_api_base,
+            default_model=config.nvidia_model,
+            timeout_seconds=config.nvidia_timeout_seconds,
+            enable_thinking=config.nvidia_enable_thinking,
+        )
         if client is None:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(config.nvidia_timeout_seconds))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._provider.timeout_seconds)
+            )
             self._owns_client = True
         else:
             self._client = client
@@ -163,7 +194,7 @@ class NvidiaService:
             try:
                 await self._client.aclose()
             except Exception as exc:  # noqa: BLE001  # pragma: no cover - tergantung httpx
-                log.debug("Gagal menutup client NVIDIA: %s", exc)
+                log.debug("Gagal menutup client %s: %s", self._provider.name, exc)
 
     # ------------------------------------------------------------------ config
     def system_instruction(self, now: datetime | None = None) -> str:
@@ -218,7 +249,7 @@ class NvidiaService:
             for attachment in files:
                 if not attachment.mime_type.lower().startswith("image/"):
                     raise NvidiaError(
-                        "Model NVIDIA di sini hanya mendukung lampiran gambar.",
+                        f"Model {self._provider.name} di sini hanya mendukung lampiran gambar.",
                         "unsupported",
                     )
                 encoded = base64.b64encode(attachment.data).decode("ascii")
@@ -280,25 +311,26 @@ class NvidiaService:
         detail = f"code={code} status={api_status} message={message}"
         lower = message.lower()
         status = api_status.lower()
-        log.warning("NVIDIA API error (model=%s): %s", model, detail)
+        provider = self._provider.name
+        log.warning("%s API error (model=%s): %s", provider, model, detail)
 
         if code == 429 or status == "too_many_requests" or "rate limit" in lower or "quota" in lower:
             return NvidiaError(
-                "Model NVIDIA sedang kena rate limit. Aku coba model lain dulu ya.",
+                f"Model {provider} sedang kena rate limit. Aku coba model lain dulu ya.",
                 "rate_limit",
                 detail=detail,
                 status_code=code,
             )
         if code in (401, 403) or "invalid api key" in lower or "unauthorized" in lower:
             return NvidiaError(
-                "API key NVIDIA ditolak. Periksa kembali NVIDIA_API_KEY ya.",
+                f"API key {provider} ditolak. Periksa kembali {self._provider.key_env} ya.",
                 "auth",
                 detail=detail,
                 status_code=code,
             )
         if code == 404 or "not found for account" in lower or ("function" in lower and "not found" in lower):
             return NvidiaError(
-                f"Model NVIDIA {model} tidak ditemukan atau tidak tersedia untuk API key ini.",
+                f"Model {provider} {model} tidak ditemukan atau tidak tersedia untuk API key ini.",
                 "model",
                 detail=detail,
                 status_code=code,
@@ -306,40 +338,40 @@ class NvidiaService:
         if code in (400, 422):
             if "safety" in lower or "content moderation" in lower:
                 return NvidiaError(
-                    "Permintaan ditolak filter keamanan NVIDIA.",
+                    f"Permintaan ditolak filter keamanan {provider}.",
                     "blocked",
                     detail=detail,
                     status_code=code,
                 )
             return NvidiaError(
-                "Permintaan ditolak oleh NVIDIA (format tidak didukung atau model tidak tersedia).",
+                f"Permintaan ditolak oleh {provider} (format tidak didukung atau model tidak tersedia).",
                 "bad_request",
                 detail=detail,
                 status_code=code,
             )
         if code == 402 or "payment" in lower or "credit" in lower:
             return NvidiaError(
-                "Kredit/akses NVIDIA untuk model ini sedang tidak tersedia.",
+                f"Kredit/akses {provider} untuk model ini sedang tidak tersedia.",
                 "auth",
                 detail=detail,
                 status_code=code,
             )
         if code == 503 and ("safety" in lower or "screening" in lower):
             return NvidiaError(
-                "Layanan pemeriksaan keamanan NVIDIA sedang tidak tersedia.",
+                f"Layanan pemeriksaan keamanan {provider} sedang tidak tersedia.",
                 "server",
                 detail=detail,
                 status_code=code,
             )
         if code >= 500:
             return NvidiaError(
-                "Server NVIDIA sedang sibuk atau bermasalah.",
+                f"Server {provider} sedang sibuk atau bermasalah.",
                 "server",
                 detail=detail,
                 status_code=code,
             )
         return NvidiaError(
-            "Terjadi kendala saat menghubungi NVIDIA.",
+            f"Terjadi kendala saat menghubungi {provider}.",
             "unknown",
             detail=detail,
             status_code=code,
@@ -348,13 +380,18 @@ class NvidiaService:
     def _translate_exception(self, exc: Exception, model: str) -> NvidiaError:
         if isinstance(exc, NvidiaError):
             return exc
+        provider = self._provider.name
         if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
-            return NvidiaError("NVIDIA terlalu lama merespons (timeout).", "timeout", detail=repr(exc))
+            return NvidiaError(
+                f"{provider} terlalu lama merespons (timeout).", "timeout", detail=repr(exc)
+            )
         if isinstance(exc, (httpx.HTTPError, OSError)):
-            return NvidiaError("Koneksi ke NVIDIA sedang bermasalah.", "network", detail=repr(exc))
-        log.warning("NVIDIA error (model=%s): %r", model, exc)
+            return NvidiaError(
+                f"Koneksi ke {provider} sedang bermasalah.", "network", detail=repr(exc)
+            )
+        log.warning("%s error (model=%s): %r", provider, model, exc)
         return NvidiaError(
-            "Terjadi kendala tak terduga saat menghubungi NVIDIA.",
+            f"Terjadi kendala tak terduga saat menghubungi {provider}.",
             "unknown",
             detail=repr(exc),
         )
@@ -434,20 +471,20 @@ class NvidiaService:
             "temperature": 0.6,
             "top_p": 0.9,
         }
-        # Model Nemotron 3.5 mengeluarkan reasoning sebelum jawaban kalau thinking
-        # aktif; mematikannya membuat token pertama muncul dalam hitungan detik.
-        if not self._config.nvidia_enable_thinking:
+        # Model reasoning (Nemotron 3.5 / Agnes) mengeluarkan reasoning sebelum
+        # jawaban kalau thinking aktif; mematikannya membuat token pertama cepat.
+        if not self._provider.enable_thinking:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         if self._config.enable_web_search:
             body["tools"] = WEB_TOOLS
             body["tool_choice"] = tool_choice
 
         headers = {
-            "authorization": f"Bearer {self._config.nvidia_api_key}",
+            "authorization": f"Bearer {self._provider.api_key}",
             "content-type": "application/json",
             "accept": "text/event-stream",
         }
-        url = f"{self._config.nvidia_api_base}/v1/chat/completions"
+        url = f"{self._provider.api_base}/v1/chat/completions"
         tool_calls: dict[int, dict[str, Any]] = {}
         state["content"] = ""
         state["finish_reason"] = ""
@@ -458,7 +495,7 @@ class NvidiaService:
                 url,
                 headers=headers,
                 json=body,
-                timeout=httpx.Timeout(self._config.nvidia_timeout_seconds),
+                timeout=httpx.Timeout(self._provider.timeout_seconds),
             ) as response:
                 if response.status_code >= 400:
                     raw_bytes = await response.aread()
@@ -499,7 +536,9 @@ class NvidiaService:
             if call["function"]["name"]
         ]
         if not state["content"] and not calls:
-            raise NvidiaError(f"Model NVIDIA {model} tidak memberi jawaban.", "empty")
+            raise NvidiaError(
+                f"Model {self._provider.name} {model} tidak memberi jawaban.", "empty"
+            )
         state["tool_calls"] = calls
 
     async def stream_reply(
@@ -510,8 +549,8 @@ class NvidiaService:
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream potongan jawaban teks dari NVIDIA, dengan tool web bila aktif."""
-        model = model or self._config.nvidia_model
+        """Stream potongan jawaban teks dari penyedia, dengan tool web bila aktif."""
+        model = model or self._provider.default_model
         async with self._semaphore:
             link_context = await self._build_link_context(prompt)
             messages = self._build_messages(history, prompt, attachments, link_context)
@@ -536,7 +575,9 @@ class NvidiaService:
                 )
                 if not result.tool_calls:
                     if not emitted:
-                        raise NvidiaError(f"Model NVIDIA {model} tidak memberi jawaban.", "empty")
+                        raise NvidiaError(
+                            f"Model {self._provider.name} {model} tidak memberi jawaban.", "empty"
+                        )
                     return
 
                 for call in result.tool_calls:
@@ -560,7 +601,9 @@ class NvidiaService:
                 if tool_call_count > 8:
                     break
             if not emitted:
-                raise NvidiaError(f"Model NVIDIA {model} tidak memberi jawaban akhir.", "empty")
+                raise NvidiaError(
+                    f"Model {self._provider.name} {model} tidak memberi jawaban akhir.", "empty"
+                )
 
     # ------------------------------------------------------------------ image
     async def generate_image(
@@ -568,5 +611,5 @@ class NvidiaService:
     ) -> ImageResult:
         raise GeminiImageError(
             "Pembuatan gambar hanya didukung lewat model gambar Gemini.",
-            detail="NvidiaService tidak mendukung generate_image",
+            detail=f"{self._provider.name} tidak mendukung generate_image",
         )
