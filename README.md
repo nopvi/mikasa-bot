@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **NVIDIA NIM** (prioritas utama, dengan akses web) dan **Google Gemini** (fallback otomatis + pembuat gambar). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dan membuat gambar dengan AI.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
