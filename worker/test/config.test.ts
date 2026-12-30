@@ -33,6 +33,7 @@ describe("loadConfig", () => {
     expect(config.systemPrompt).toContain("mode kasar");
     expect(config.systemPrompt).toContain("sarkastis");
     expect(config.systemPrompt).toContain("satir");
+    expect(config.systemPrompt).toContain("roasting");
     expect(config.systemPrompt).toContain("singkat");
     expect(config.timezone).toBe(DEFAULT_TIMEZONE);
     expect(config.maxHistoryMessages).toBe(20);
