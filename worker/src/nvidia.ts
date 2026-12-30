@@ -393,6 +393,11 @@ export class NvidiaClient implements GeminiApi {
       temperature: 0.6,
       top_p: 0.9,
     };
+    // Model Nemotron 3.5 mengeluarkan reasoning sebelum jawaban kalau thinking
+    // aktif; mematikannya membuat token pertama muncul dalam hitungan detik.
+    if (!this.config.nvidiaEnableThinking) {
+      body.chat_template_kwargs = { enable_thinking: false };
+    }
     if (this.config.enableWebSearch) {
       body.tools = WEB_TOOLS;
       body.tool_choice = toolChoice;

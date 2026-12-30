@@ -37,6 +37,7 @@ def test_minimal_config_defaults():
     assert config.nvidia_fallback_models == DEFAULT_NVIDIA_FALLBACK_MODELS
     assert config.nvidia_api_base == "https://integrate.api.nvidia.com"
     assert config.nvidia_timeout_seconds == 90.0
+    assert config.nvidia_enable_thinking is False
     assert config.enable_web_search is True
     assert config.enable_image_generation is True
     assert config.image_admin_only is True
@@ -99,6 +100,7 @@ def test_custom_values_parsed():
             NVIDIA_MODEL="nvidia/model-utama",
             NVIDIA_FALLBACK_MODELS="nvidia/model-a, nvidia/model-b,nvidia/model-utama",
             NVIDIA_TIMEOUT_SECONDS="20",
+            NVIDIA_ENABLE_THINKING="true",
             ENABLE_WEB_SEARCH="false",
             ENABLE_IMAGE_GENERATION="false",
             IMAGE_ADMIN_ONLY="false",
@@ -122,6 +124,7 @@ def test_custom_values_parsed():
     assert config.nvidia_model == "nvidia/model-utama"
     assert config.nvidia_fallback_models == ("nvidia/model-a", "nvidia/model-b")
     assert config.nvidia_timeout_seconds == 20.0
+    assert config.nvidia_enable_thinking is True
     assert config.enable_web_search is False
     assert config.enable_image_generation is False
     assert config.image_admin_only is False

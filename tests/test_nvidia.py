@@ -94,6 +94,7 @@ async def test_stream_reply_streams_content_ignores_reasoning_and_sends_openai_p
     assert body["model"] == "nvidia/utama"
     assert body["stream"] is True
     assert body["max_tokens"] == 4096
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert body["tool_choice"] == "auto"
     assert [tool["function"]["name"] for tool in body["tools"]] == ["web_search", "baca_url"]
     assert body["messages"][0]["role"] == "system"
@@ -122,6 +123,22 @@ async def test_stream_reply_omits_tools_and_web_instructions_when_disabled():
     assert "tools" not in bodies[0]
     assert "tool_choice" not in bodies[0]
     assert "web_search" not in bodies[0]["messages"][0]["content"]
+
+
+async def test_stream_reply_can_enable_nvidia_thinking():
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return sse_response([event({"choices": [{"delta": {"content": "Oke"}, "finish_reason": "stop"}]}), DONE])
+
+    config = make_nvidia_config(nvidia_enable_thinking=True)
+    async with make_client(handler) as client:
+        service = NvidiaService(config, client)
+        text = await collect(service.stream_reply(model=config.nvidia_model, history=[], prompt="Hai"))
+
+    assert text == "Oke"
+    assert "chat_template_kwargs" not in bodies[0]
 
 
 async def test_stream_reply_runs_web_search_and_baca_url_tool_loop():

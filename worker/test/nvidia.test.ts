@@ -81,6 +81,7 @@ describe("NvidiaClient.streamReply", () => {
     expect(calls[0].body.model).toBe("nvidia/utama");
     expect(calls[0].body.stream).toBe(true);
     expect(calls[0].body.max_tokens).toBe(4096);
+    expect(calls[0].body.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(calls[0].body.tool_choice).toBe("auto");
     expect(calls[0].body.tools.map((tool: any) => tool.function.name)).toEqual(["web_search", "baca_url"]);
     expect(calls[0].body.messages[0].role).toBe("system");
@@ -107,6 +108,20 @@ describe("NvidiaClient.streamReply", () => {
     expect(body!.tools).toBeUndefined();
     expect(body!.tool_choice).toBeUndefined();
     expect(body!.messages[0].content).not.toContain("web_search");
+  });
+
+  it("can enable NVIDIA thinking via config", async () => {
+    let body: Record<string, any> | null = null;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      body = JSON.parse(String(init?.body));
+      return sseResponse([event({ choices: [{ delta: { content: "Oke" }, finish_reason: "stop" }] }), DONE]);
+    };
+    const config = makeNvidiaConfig({ enableWebSearch: false, nvidiaEnableThinking: true });
+    const client = new NvidiaClient(config, { fetchImpl });
+    expect(await collect(client.streamReply({ model: config.nvidiaModel, history: [], prompt: "Hai" }))).toBe(
+      "Oke",
+    );
+    expect(body!.chat_template_kwargs).toBeUndefined();
   });
 
   it("runs tool calls for web search and baca_url until the model answers", async () => {

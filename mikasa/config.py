@@ -127,6 +127,7 @@ class Config:
     nvidia_fallback_models: tuple[str, ...] = DEFAULT_NVIDIA_FALLBACK_MODELS
     nvidia_api_base: str = DEFAULT_NVIDIA_API_BASE
     nvidia_timeout_seconds: float = 90.0
+    nvidia_enable_thinking: bool = False
     enable_web_search: bool = True
     enable_image_generation: bool = True
     image_admin_only: bool = True
@@ -218,6 +219,7 @@ class Config:
             nvidia_timeout_seconds=_get_float(
                 env, "NVIDIA_TIMEOUT_SECONDS", 90.0, minimum=5.0, maximum=600.0
             ),
+            nvidia_enable_thinking=_get_bool(env, "NVIDIA_ENABLE_THINKING", False),
             enable_web_search=_get_bool(env, "ENABLE_WEB_SEARCH", True),
             enable_image_generation=_get_bool(env, "ENABLE_IMAGE_GENERATION", True),
             image_admin_only=_get_bool(env, "IMAGE_ADMIN_ONLY", True),

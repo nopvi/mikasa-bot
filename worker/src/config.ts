@@ -55,6 +55,7 @@ export interface BotConfig {
   nvidiaFallbackModels: string[];
   nvidiaApiBase: string;
   nvidiaTimeoutSeconds: number;
+  nvidiaEnableThinking: boolean;
   enableWebSearch: boolean;
   enableImageGeneration: boolean;
   imageAdminOnly: boolean;
@@ -209,6 +210,7 @@ export function loadConfig(env: RawEnv): BotConfig {
     nvidiaFallbackModels: [...new Set(nvidiaFallbackModels)],
     nvidiaApiBase: getStr(env, "NVIDIA_API_BASE", DEFAULT_NVIDIA_API_BASE).replace(/\/+$/, ""),
     nvidiaTimeoutSeconds: getFloat(env, "NVIDIA_TIMEOUT_SECONDS", 90, { minimum: 5, maximum: 600 }),
+    nvidiaEnableThinking: getBool(env, "NVIDIA_ENABLE_THINKING", false),
     enableWebSearch: getBool(env, "ENABLE_WEB_SEARCH", true),
     enableImageGeneration: getBool(env, "ENABLE_IMAGE_GENERATION", true),
     imageAdminOnly: getBool(env, "IMAGE_ADMIN_ONLY", true),

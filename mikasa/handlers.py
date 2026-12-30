@@ -354,10 +354,14 @@ class MikasaBot:
         lock = self._lock_for(chat_id)
 
         async with lock:
-            with contextlib.suppress(TelegramError):
-                await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+            async def send_typing() -> None:
+                with contextlib.suppress(TelegramError):
+                    await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
 
-            status = await message.reply_text(THINKING_TEXT, do_quote=True)
+            status, _ = await asyncio.gather(
+                message.reply_text(THINKING_TEXT, do_quote=True),
+                send_typing(),
+            )
             sent: list[Message] = [status]
             shown: list[str] = [THINKING_TEXT]
             text = ""

@@ -15,6 +15,7 @@
     "NVIDIA_MODEL": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "NVIDIA_FALLBACK_MODELS": "nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "NVIDIA_TIMEOUT_SECONDS": "90",
+    "NVIDIA_ENABLE_THINKING": "false",
     "ENABLE_WEB_SEARCH": "true",
     "ENABLE_IMAGE_GENERATION": "true",
     "IMAGE_ADMIN_ONLY": "true",

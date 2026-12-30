@@ -426,16 +426,17 @@ export class MikasaBot {
     const history = this.store.getHistory(this.config.maxHistoryMessages);
     const threadId = topicThreadId(message);
 
-    try {
-      await this.telegram.sendChatAction(chatId, "typing");
-    } catch (err) {
-      console.debug(`[mikasa] Gagal mengirim status mengetik: ${String(err)}`);
-    }
-
-    const status = await this.telegram.sendMessage(chatId, THINKING_TEXT, {
-      replyToMessageId: message.message_id,
-      messageThreadId: threadId,
-    });
+    // Kirim status "berpikir" dan indikator mengetik bersamaan agar tidak
+    // menunggu dua kali bolak-balik ke Telegram sebelum model mulai bekerja.
+    const [status] = await Promise.all([
+      this.telegram.sendMessage(chatId, THINKING_TEXT, {
+        replyToMessageId: message.message_id,
+        messageThreadId: threadId,
+      }),
+      this.telegram.sendChatAction(chatId, "typing").catch((err) => {
+        console.debug(`[mikasa] Gagal mengirim status mengetik: ${String(err)}`);
+      }),
+    ]);
     const sent: number[] = [status.message_id];
     const shown: string[] = [THINKING_TEXT];
     let text = "";
