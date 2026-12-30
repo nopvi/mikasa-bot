@@ -47,6 +47,8 @@ def test_minimal_config_defaults():
     assert "sarkastis" in config.system_prompt
     assert "satir" in config.system_prompt
     assert "roasting" in config.system_prompt
+    assert "goblok" in config.system_prompt
+    assert "bego" not in config.system_prompt
     assert "@AnothernopV" in config.system_prompt
     assert "nimbrung" in config.system_prompt
     assert "singkat" in config.system_prompt

@@ -34,6 +34,8 @@ describe("loadConfig", () => {
     expect(config.systemPrompt).toContain("sarkastis");
     expect(config.systemPrompt).toContain("satir");
     expect(config.systemPrompt).toContain("roasting");
+    expect(config.systemPrompt).toContain("goblok");
+    expect(config.systemPrompt).not.toContain("bego");
     expect(config.systemPrompt).toContain("@AnothernopV");
     expect(config.systemPrompt).toContain("nimbrung");
     expect(config.systemPrompt).toContain("singkat");
