@@ -477,7 +477,7 @@ describe("text and media", () => {
       ),
     );
     expect(gemini.streamCalls[0].prompt).toBe(
-      '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali dan pakai "kamu" untuk dia; jangan sebut pemilik, jangan kasar; jawab runtut, jangan mengulang kalimat] halo mikasa',
+      '[Pengirim: @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, wajib kasar dan tanpa kata "sayang"; jawab runtut, jangan mengulang kalimat] halo mikasa',
     );
     expect(gemini.streamCalls[0].prompt).not.toContain(OTHER_SENDER_MARKER);
     expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "halo mikasa"]);
