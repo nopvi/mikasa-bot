@@ -456,6 +456,36 @@ describe("text and media", () => {
     ]);
   });
 
+  it("marks owner messages with a playful sender marker", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Haha, iya bos!"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: "halo mikasa",
+          from: { id: 7, is_bot: false, first_name: "Owner", username: "anothernopv" },
+        }),
+      ),
+    );
+    expect(gemini.streamCalls[0].prompt).toBe(
+      "[Pemilik bot @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; jangan kasar] halo mikasa",
+    );
+    expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "halo mikasa"]);
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: "halo mikasa",
+          from: { id: 8, is_bot: false, first_name: "Lain", username: "bukan_owner" },
+        }),
+      ),
+    );
+    expect(gemini.streamCalls[1].prompt).toBe("halo mikasa");
+  });
+
   it("in groups only responds when mentioned or replied to", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();

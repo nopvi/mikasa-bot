@@ -217,6 +217,18 @@ export class MikasaBot {
     return Boolean(replied?.from && replied.from.id === this.botId);
   }
 
+  private isOwnerSender(message: TgMessage): boolean {
+    return (message.from?.username ?? "").toLowerCase() === OWNER_USERNAME.toLowerCase();
+  }
+
+  private senderPrompt(message: TgMessage, prompt: string): string {
+    if (!this.isOwnerSender(message)) return prompt;
+    return (
+      `[Pemilik bot @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
+      `suka bercanda; jangan kasar] ${prompt}`
+    );
+  }
+
   shouldRespond(message: TgMessage): boolean {
     if (message.chat.type === "private") return true;
     return (
@@ -693,7 +705,10 @@ export class MikasaBot {
       return;
     }
     if (!(await this.checkCooldown(message))) return;
-    await this.respond(message, { prompt, historyUserText: prompt });
+    await this.respond(message, {
+      prompt: this.senderPrompt(message, prompt),
+      historyUserText: prompt,
+    });
   }
 
   async onUnknownCommand(message: TgMessage): Promise<void> {
@@ -725,7 +740,7 @@ export class MikasaBot {
     const historyText = caption ? `[${incoming.label}] ${caption}` : `[${incoming.label}]`;
     if (!(await this.checkCooldown(message))) return;
     await this.respond(message, {
-      prompt,
+      prompt: this.senderPrompt(message, prompt),
       historyUserText: historyText,
       attachments: [incoming.attachment],
     });

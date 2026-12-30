@@ -520,6 +520,27 @@ async def test_on_text_private_responds(config, db):
     assert db.get_history(100, 10)[-2:] == [("user", "halo mikasa"), ("model", "Hai juga!")]
 
 
+async def test_on_text_owner_gets_playful_prompt_marker(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Haha, iya bos!"])
+    bot, _ = make_bot(config, db, gemini)
+    owner = FakeMessage(api, text="halo mikasa")
+    owner.from_user.username = "anothernopv"
+
+    await bot.on_text(SimpleNamespace(effective_message=owner), make_context(api))  # type: ignore[arg-type]
+
+    assert (
+        gemini.calls[0]["prompt"]
+        == "[Pemilik bot @AnothernopV - mode ramah: hangat, lembut, akrab, suka bercanda; jangan kasar] halo mikasa"
+    )
+    assert db.get_history(100, 10)[-2] == ("user", "halo mikasa")
+
+    other = FakeMessage(api, text="halo mikasa")
+    other.from_user.username = "bukan_owner"
+    await bot.on_text(SimpleNamespace(effective_message=other), make_context(api))  # type: ignore[arg-type]
+    assert gemini.calls[1]["prompt"] == "halo mikasa"
+
+
 async def test_on_text_group_only_when_mentioned_or_replied(config, db):
     api = FakeAPI()
     gemini = FakeGemini(chunks=["Hai!"])

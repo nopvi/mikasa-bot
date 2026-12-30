@@ -39,6 +39,8 @@ describe("loadConfig", () => {
     expect(config.systemPrompt).not.toContain("bego");
     expect(config.systemPrompt).toContain("@AnothernopV");
     expect(config.systemPrompt).toContain("nimbrung");
+    expect(config.systemPrompt).toContain("suka bercanda");
+    expect(config.systemPrompt).toContain("Pemilik bot");
     expect(config.systemPrompt).toContain("singkat");
     expect(config.timezone).toBe(DEFAULT_TIMEZONE);
     expect(config.maxHistoryMessages).toBe(20);

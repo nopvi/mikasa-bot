@@ -163,6 +163,19 @@ class MikasaBot:
             return False
         return replied.from_user.id == self.bot_id
 
+    @staticmethod
+    def _is_owner_sender(message: Message) -> bool:
+        username = getattr(message.from_user, "username", None) or ""
+        return username.lower() == _OWNER_USERNAME.lower()
+
+    def _sender_prompt(self, message: Message, prompt: str) -> str:
+        if self._is_owner_sender(message):
+            return (
+                f"[Pemilik bot @{_OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, "
+                f"suka bercanda; jangan kasar] {prompt}"
+            )
+        return prompt
+
     def _should_respond(self, message: Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:
             return True
@@ -562,7 +575,12 @@ class MikasaBot:
             return
         if not await self._check_cooldown(message):
             return
-        await self._respond(message, context, prompt=prompt, history_user_text=prompt)
+        await self._respond(
+            message,
+            context,
+            prompt=self._sender_prompt(message, prompt),
+            history_user_text=prompt,
+        )
 
     async def on_unknown_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
@@ -594,7 +612,7 @@ class MikasaBot:
         await self._respond(
             message,
             context,
-            prompt=prompt,
+            prompt=self._sender_prompt(message, prompt),
             history_user_text=history_text,
             attachments=[incoming.attachment],
         )
