@@ -165,9 +165,11 @@ class MikasaBot:
         text = message.text or message.caption or ""
         entities = list(message.entities or []) + list(message.caption_entities or [])
         for entity in entities:
-            if entity.type == MessageEntity.MENTION:
-                if text[entity.offset : entity.offset + entity.length].lower() == mention:
-                    return True
+            if (
+                entity.type == MessageEntity.MENTION
+                and text[entity.offset : entity.offset + entity.length].lower() == mention
+            ):
+                return True
         pattern = rf"(?<![\w@])@{re.escape(_OWNER_USERNAME)}\b"
         return re.search(pattern, text, flags=re.IGNORECASE) is not None
 
@@ -176,6 +178,14 @@ class MikasaBot:
         if replied is None or replied.from_user is None or self.bot_id is None:
             return False
         return replied.from_user.id == self.bot_id
+
+    @staticmethod
+    def _has_supported_media(message: Message) -> bool:
+        return bool(
+            getattr(message, "photo", None)
+            or getattr(message, "voice", None)
+            or getattr(message, "document", None)
+        )
 
     @staticmethod
     def _is_owner_sender(message: Message) -> bool:
@@ -592,6 +602,10 @@ class MikasaBot:
         if self._is_other_bot(message) or not self._should_respond(message):
             return
         prompt = self._extract_prompt(message.text)
+        replied = message.reply_to_message
+        if replied is not None and self._has_supported_media(replied):
+            await self._respond_with_media(message, replied, context, prompt)
+            return
         if not prompt:
             await message.reply_text("Iya, ada yang bisa Mikasa bantu? 😊", do_quote=True)
             return
@@ -621,17 +635,30 @@ class MikasaBot:
             return
         if self._is_other_bot(message) or not self._should_respond(message):
             return
+        caption = self._extract_prompt(message.caption)
+        await self._respond_with_media(message, message, context, caption)
+
+    async def _respond_with_media(
+        self,
+        message: Message,
+        media_message: Message,
+        context: ContextTypes.DEFAULT_TYPE,
+        instruction: str,
+    ) -> None:
         try:
-            incoming = await self._extract_media(context, message)
+            incoming = await self._extract_media(context, media_message)
         except UserError as exc:
             await message.reply_text(str(exc), do_quote=True)
             return
-        caption = self._extract_prompt(message.caption)
         if incoming.file_text:
-            prompt = self._file_prompt(incoming, caption)
+            prompt = self._file_prompt(incoming, instruction)
         else:
-            prompt = caption or incoming.default_prompt
-        history_text = f"[{incoming.label}] {caption}".strip() if caption else f"[{incoming.label}]"
+            prompt = instruction or incoming.default_prompt
+        history_text = (
+            f"[{incoming.label}] {instruction}".strip()
+            if instruction
+            else f"[{incoming.label}]"
+        )
         if not await self._check_cooldown(message):
             return
         await self._respond(

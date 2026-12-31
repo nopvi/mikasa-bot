@@ -625,6 +625,111 @@ describe("text and media", () => {
     ]);
   });
 
+  it("reads media attached via reply to an earlier message", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Itu gambar kucing."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: "apa ini?",
+          reply_to_message: makeMessage({
+            message_id: 2,
+            text: null,
+            photo: [{ file_id: "p1", file_size: 8 }],
+          }),
+        }),
+      ),
+    );
+
+    const call = gemini.streamCalls[0];
+    expect(call.prompt).toBe(OTHER_SENDER_MARKER + "apa ini?");
+    expect(call.attachments).toEqual([
+      { data: Buffer.from("FILEDATA").toString("base64"), mimeType: "image/jpeg" },
+    ]);
+    expect(store.getHistory(10).slice(-2)).toEqual([
+      ["user", "[Gambar] apa ini?"],
+      ["model", "Itu gambar kucing."],
+    ]);
+    expect(telegram.getFileCalls).toEqual(["p1"]);
+  });
+
+  it("extracts replied files and uses the default prompt for bare mentions", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Ringkasan", "Gambar kucing"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+
+    telegram.files.set("t1", new TextEncoder().encode("nama,nilai\nAni,90\n"));
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: "ringkas dong",
+          reply_to_message: makeMessage({
+            message_id: 2,
+            text: null,
+            document: {
+              file_id: "t1",
+              file_size: 20,
+              file_name: "nilai.csv",
+              mime_type: "text/csv",
+            },
+          }),
+        }),
+      ),
+    );
+    expect(gemini.streamCalls[0].attachments).toBeUndefined();
+    expect(gemini.streamCalls[0].prompt).toContain('Isi file "nilai.csv"');
+    expect(gemini.streamCalls[0].prompt).toContain("Ani,90");
+    expect(gemini.streamCalls[0].prompt.endsWith("ringkas dong")).toBe(true);
+    expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[File: nilai.csv] ringkas dong"]);
+
+    const group = { id: -500, type: "supergroup" };
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          chat: group,
+          text: "@mikasa_bot",
+          reply_to_message: makeMessage({
+            message_id: 3,
+            text: null,
+            photo: [{ file_id: "p2", file_size: 8 }],
+          }),
+        }),
+      ),
+    );
+    expect(
+      gemini.streamCalls[1].prompt.startsWith(OTHER_SENDER_MARKER + "Jelaskan isi gambar"),
+    ).toBe(true);
+    expect(gemini.streamCalls[1].attachments).toHaveLength(1);
+    expect(store.getHistory(10).slice(-2)[0]).toEqual(["user", "[Gambar]"]);
+  });
+
+  it("reports unsupported replied documents without calling the model", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["x"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          text: "ini apa?",
+          reply_to_message: makeMessage({
+            message_id: 2,
+            text: null,
+            document: { file_id: "z1", file_size: 8, file_name: "arsip.zip", mime_type: "application/zip" },
+          }),
+        }),
+      ),
+    );
+
+    expect(gemini.streamCalls).toHaveLength(0);
+    expect(telegram.lastLive().text).toContain("belum didukung");
+  });
+
   it("handles voice notes without captions using the default prompt", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();

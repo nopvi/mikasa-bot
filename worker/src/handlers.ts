@@ -715,6 +715,11 @@ export class MikasaBot {
     if (!message.text) return;
     if (this.isOtherBot(message) || !this.shouldRespond(message)) return;
     const prompt = this.extractPrompt(message.text);
+    const replied = message.reply_to_message;
+    if (replied && this.hasSupportedMedia(replied)) {
+      await this.respondWithMedia(message, replied, prompt);
+      return;
+    }
     if (!prompt) {
       await this.sendReply(message, "Iya, ada yang bisa Mikasa bantu? 😊");
       return;
@@ -740,9 +745,18 @@ export class MikasaBot {
   // ------------------------------------------------------------------ media
   async onMedia(message: TgMessage): Promise<void> {
     if (this.isOtherBot(message) || !this.shouldRespond(message)) return;
+    const caption = this.extractPrompt(message.caption);
+    await this.respondWithMedia(message, message, caption);
+  }
+
+  private async respondWithMedia(
+    message: TgMessage,
+    mediaMessage: TgMessage,
+    instruction: string,
+  ): Promise<void> {
     let incoming: IncomingMedia;
     try {
-      incoming = await this.extractMedia(message);
+      incoming = await this.extractMedia(mediaMessage);
     } catch (err) {
       if (err instanceof UserError) {
         await this.sendReply(message, err.message);
@@ -750,11 +764,12 @@ export class MikasaBot {
       }
       throw err;
     }
-    const caption = this.extractPrompt(message.caption);
     const prompt = incoming.fileText
-      ? this.filePrompt(incoming, caption)
-      : caption || incoming.defaultPrompt;
-    const historyText = caption ? `[${incoming.label}] ${caption}` : `[${incoming.label}]`;
+      ? this.filePrompt(incoming, instruction)
+      : instruction || incoming.defaultPrompt;
+    const historyText = instruction
+      ? `[${incoming.label}] ${instruction}`
+      : `[${incoming.label}]`;
     if (!(await this.checkCooldown(message))) return;
     await this.respond(message, {
       prompt: this.senderPrompt(message, prompt),

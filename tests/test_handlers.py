@@ -606,6 +606,83 @@ async def test_on_text_ignores_other_bots_and_empty_mention(config, db):
     assert "ada yang bisa Mikasa bantu" in api.live_messages()[-1]["text"]
 
 
+async def test_on_text_reply_to_photo_reads_attachment(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Itu gambar kucing."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="apa ini?", chat=FakeChat(100, "private"))
+    replied = FakeMessage(api, text=None)
+    replied.photo = [SimpleNamespace(file_id="p1", file_size=8)]
+    msg.reply_to_message = replied
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["prompt"] == OTHER_SENDER_MARKER + "apa ini?"
+    assert call["attachments"] == [Attachment(data=b"FILEDATA", mime_type="image/jpeg")]
+    assert db.get_history(100, 10)[-2:] == [("user", "[Gambar] apa ini?"), ("model", "Itu gambar kucing.")]
+
+
+async def test_on_text_reply_file_and_group_mention_default(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Ringkasan", "Gambar kucing"])
+    bot, _ = make_bot(config, db, gemini)
+    ctx = make_context(api)
+
+    ctx.bot.files["t1"] = b"nama,nilai\nAni,90\n"
+    msg = FakeMessage(api, text="ringkas dong")
+    document_msg = FakeMessage(api, text=None)
+    document_msg.document = SimpleNamespace(
+        file_id="t1",
+        file_size=20,
+        mime_type="text/csv",
+        file_name="nilai.csv",
+    )
+    msg.reply_to_message = document_msg
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), ctx)  # type: ignore[arg-type]
+
+    call = gemini.calls[0]
+    assert call["attachments"] is None
+    assert '[Isi file "nilai.csv"' in call["prompt"]
+    assert "Ani,90" in call["prompt"]
+    assert call["prompt"].endswith("ringkas dong")
+    assert db.get_history(100, 10)[-2] == ("user", "[File: nilai.csv] ringkas dong")
+
+    group = FakeChat(-500, "supergroup")
+    reply_msg = FakeMessage(api, chat=group, text="@mikasa_bot")
+    photo_msg = FakeMessage(api, chat=group, text=None)
+    photo_msg.photo = [SimpleNamespace(file_id="p2", file_size=8)]
+    reply_msg.reply_to_message = photo_msg
+
+    await bot.on_text(SimpleNamespace(effective_message=reply_msg), ctx)  # type: ignore[arg-type]
+
+    call = gemini.calls[1]
+    assert call["prompt"].startswith(OTHER_SENDER_MARKER + "Jelaskan isi gambar")
+    assert call["attachments"][0].mime_type == "image/jpeg"
+    assert db.get_history(-500, 10)[-2] == ("user", "[Gambar]")
+
+
+async def test_on_text_reply_unsupported_document_reports_error(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["x"])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text="ini apa?")
+    replied = FakeMessage(api, text=None)
+    replied.document = SimpleNamespace(
+        file_id="z1",
+        file_size=8,
+        mime_type="application/zip",
+        file_name="arsip.zip",
+    )
+    msg.reply_to_message = replied
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert "belum didukung" in api.live_messages()[-1]["text"]
+
+
 async def test_on_media_photo_with_caption(config, db):
     api = FakeAPI()
     gemini = FakeGemini(chunks=["Itu gambar kucing."])
@@ -688,7 +765,7 @@ async def test_on_media_text_and_docx_extracted_as_prompt(config, db):
     ctx = make_context(api)
 
     csv_msg = FakeMessage(api, text=None)
-    ctx.bot.files["t1"] = "nama,nilai\nAni,90\n".encode()
+    ctx.bot.files["t1"] = b"nama,nilai\nAni,90\n"
     csv_msg.document = SimpleNamespace(
         file_id="t1",
         file_size=20,
