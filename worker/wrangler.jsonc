@@ -1,6 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mikasa-bot",
+  // Dinonaktifkan sementara: bot dihentikan, route publik workers.dev dimatikan.
+  // Setel true / hapus baris ini lalu deploy lagi untuk mengaktifkan kembali.
+  "workers_dev": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-12-29",
   "observability": {
