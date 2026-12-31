@@ -45,7 +45,9 @@ CAPTION_LIMIT = 1000
 _OWNER_USERNAME = "AnothernopV"
 OTHER_SENDER_MARKER = (
     "[Pengirim: akun lain (BUKAN @AnothernopV) - wajib galak, kasar, sarkastis, dan satir; "
-    'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut] '
+    'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut; '
+    "jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; "
+    "tanggapi poin lawan dengan argumen dan kalimat baru] "
 )
 
 # ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
@@ -199,7 +201,8 @@ class MikasaBot:
                 f'suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; '
                 f"jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, "
                 f'wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; '
-                f"jawab runtut, jangan mengulang kalimat] {prompt}"
+                f"jawab runtut, jangan ulangi kata, frasa, atau kalimat dari balasanmu sebelumnya, "
+                f"tanggapi poin lawan dengan argumen baru] {prompt}"
             )
         return f"{OTHER_SENDER_MARKER}{prompt}"
 

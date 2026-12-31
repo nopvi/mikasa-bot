@@ -30,7 +30,9 @@ export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (5
 export const OWNER_USERNAME = "AnothernopV";
 export const OTHER_SENDER_MARKER =
   '[Pengirim: akun lain (BUKAN @AnothernopV) - wajib galak, kasar, sarkastis, dan satir; ' +
-  'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut] ';
+  'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut; ' +
+  'jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; ' +
+  'tanggapi poin lawan dengan argumen dan kalimat baru] ';
 
 // ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 const ANONYMOUS_ADMIN_ID = 1087968824;
@@ -238,7 +240,8 @@ export class MikasaBot {
       `suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; ` +
       `jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, ` +
       `wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; ` +
-      `jawab runtut, jangan mengulang kalimat] ${prompt}`
+      `jawab runtut, jangan ulangi kata, frasa, atau kalimat dari balasanmu sebelumnya, ` +
+      `tanggapi poin lawan dengan argumen baru] ${prompt}`
     );
   }
 

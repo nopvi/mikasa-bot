@@ -242,7 +242,12 @@ class NvidiaService:
         for role, text in history:
             if not text or not text.strip():
                 continue
-            messages.append({"role": "user" if role == "user" else "assistant", "content": text})
+            # Riwayat giliran assistant tidak dikirim ke model Nemotron/Agnes:
+            # keduanya cenderung menyalin balasannya sendiri dari role assistant.
+            # Giliran user tetap dikirim agar konteks topik dan bantahan lawan terjaga.
+            if role != "user":
+                continue
+            messages.append({"role": "user", "content": text})
         full_prompt = f"{prompt}\n\n{link_context}" if link_context else prompt
         files = list(attachments or ())
         if files:

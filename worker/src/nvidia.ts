@@ -262,7 +262,11 @@ export class NvidiaClient implements GeminiApi {
     ];
     for (const [role, text] of history) {
       if (!text || !text.trim()) continue;
-      messages.push({ role: role === "user" ? "user" : "assistant", content: text });
+      // Riwayat giliran assistant tidak dikirim ke model Nemotron/Agnes:
+      // keduanya cenderung menyalin balasannya sendiri dari role assistant.
+      // Giliran user tetap dikirim agar konteks topik dan bantahan lawan terjaga.
+      if (role !== "user") continue;
+      messages.push({ role: "user", content: text });
     }
     const fullPrompt = linkContext ? `${prompt}\n\n${linkContext}` : prompt;
     const files = attachments ?? [];

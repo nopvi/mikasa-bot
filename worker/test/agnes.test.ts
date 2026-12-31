@@ -78,7 +78,12 @@ describe("AgnesClient.streamReply", () => {
     expect(calls[0].body.max_tokens).toBe(4096);
     expect(calls[0].body.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(calls[0].body.tools.map((tool: any) => tool.function.name)).toEqual(["web_search", "baca_url"]);
-    const content = calls[0].body.messages[3].content;
+    expect(calls[0].body.messages[1]).toEqual({ role: "user", content: "Halo" });
+    expect(
+      calls[0].body.messages.filter((message: any) => message.role === "assistant"),
+    ).toHaveLength(0);
+    expect(JSON.stringify(calls[0].body.messages)).not.toContain("Hai");
+    const content = calls[0].body.messages[2].content;
     expect(content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } });
     expect(content[1]).toEqual({ type: "text", text: "Apa isinya?" });
   });

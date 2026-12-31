@@ -95,10 +95,9 @@ async def test_stream_reply_uses_agnes_endpoint_auth_model_and_image_payload():
         "image_url": {"url": "data:image/png;base64,QUJD"},
     }
     assert content[1] == {"type": "text", "text": "Apa isinya?"}
-    assert body["messages"][1:3] == [
-        {"role": "user", "content": "Halo"},
-        {"role": "assistant", "content": "Hai"},
-    ]
+    assert body["messages"][1:2] == [{"role": "user", "content": "Halo"}]
+    assert all(message["role"] != "assistant" for message in body["messages"])
+    assert "Hai" not in json.dumps(body["messages"])
 
 
 async def test_stream_reply_can_enable_agnes_thinking():

@@ -74,6 +74,11 @@ def test_minimal_config_defaults():
     assert "teks roasting" in config.system_prompt
     assert "template atau stok kalimat klise" in config.system_prompt
     assert "improvisasi" in config.system_prompt
+    assert "Aturan anti-ulang" in config.system_prompt
+    assert "jangan pernah menyalin" in config.system_prompt
+    assert "argumen baru yang konkret" in config.system_prompt
+    assert "sudut yang benar-benar baru" in config.system_prompt
+    assert "tanggapi inti omongan atau argumennya" in config.system_prompt
     assert "Pemilik bot" not in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE

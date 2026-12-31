@@ -61,6 +61,11 @@ describe("loadConfig", () => {
     expect(config.systemPrompt).toContain("teks roasting");
     expect(config.systemPrompt).toContain("template atau stok kalimat klise");
     expect(config.systemPrompt).toContain("improvisasi");
+    expect(config.systemPrompt).toContain("Aturan anti-ulang");
+    expect(config.systemPrompt).toContain("jangan pernah menyalin");
+    expect(config.systemPrompt).toContain("argumen baru yang konkret");
+    expect(config.systemPrompt).toContain("sudut yang benar-benar baru");
+    expect(config.systemPrompt).toContain("tanggapi inti omongan atau argumennya");
     expect(config.systemPrompt).not.toContain("Pemilik bot");
     expect(config.systemPrompt).toContain("singkat");
     expect(config.timezone).toBe(DEFAULT_TIMEZONE);

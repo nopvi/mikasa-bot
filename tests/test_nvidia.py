@@ -102,9 +102,10 @@ async def test_stream_reply_streams_content_ignores_reasoning_and_sends_openai_p
     assert "web_search" in body["messages"][0]["content"]
     assert body["messages"][1:] == [
         {"role": "user", "content": "Halo"},
-        {"role": "assistant", "content": "Hai"},
         {"role": "user", "content": "Apa kabar?"},
     ]
+    assert all(message["role"] != "assistant" for message in body["messages"])
+    assert "Hai" not in json.dumps(body["messages"])
 
 
 async def test_stream_reply_omits_tools_and_web_instructions_when_disabled():

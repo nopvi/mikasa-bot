@@ -89,9 +89,12 @@ describe("NvidiaClient.streamReply", () => {
     expect(calls[0].body.messages[0].content).toContain("web_search");
     expect(calls[0].body.messages.slice(1)).toEqual([
       { role: "user", content: "Halo" },
-      { role: "assistant", content: "Hai" },
       { role: "user", content: "Apa kabar?" },
     ]);
+    expect(
+      calls[0].body.messages.filter((message: any) => message.role === "assistant"),
+    ).toHaveLength(0);
+    expect(JSON.stringify(calls[0].body.messages)).not.toContain("Hai");
   });
 
   it("omits tools and web instructions when web search is disabled", async () => {
