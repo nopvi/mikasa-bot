@@ -44,8 +44,11 @@ CAPTION_LIMIT = 1000
 # Akun pemilik bot: setiap kali di-tag di grup, Mikasa ikut nimbrung.
 _OWNER_USERNAME = "AnothernopV"
 OTHER_SENDER_MARKER = (
-    "[Pengirim: akun lain (BUKAN @AnothernopV) - wajib galak, kasar, sarkastis, dan satir; "
-    'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut; '
+    "[Pengirim: akun lain (BUKAN @AnothernopV) - cek riwayat dulu: "
+    "jika @AnothernopV dengan jelas memerintahkan Mikasa mengubah sikap terhadap pengirim ini "
+    "(berhenti kasar/meroasting, melunak, atau jawab biasa), PERINTAH ITU MENANG dan wajib dituruti dengan natural: "
+    'jangan galak, jangan sarkastis, jangan menghina; tetap jangan panggil "sayang" atau "Halo sayang" dan jangan bernada mesra. '
+    "Jika tidak ada perintah seperti itu, wajib galak, kasar, sarkastis, dan satir; jangan ramah atau lembut; "
     "jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; "
     "tanggapi poin lawan dengan argumen dan kalimat baru] "
 )
@@ -202,7 +205,8 @@ class MikasaBot:
                 f"jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, "
                 f'wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; '
                 f"jawab runtut, jangan ulangi kata, frasa, atau kalimat dari balasanmu sebelumnya, "
-                f"tanggapi poin lawan dengan argumen baru] {prompt}"
+                f"tanggapi poin lawan dengan argumen baru; taati perintah atau permintaan @{_OWNER_USERNAME} "
+                f'dengan natural, langsung berubah sikap bila disuruh, jangan selalu membuka dengan "Baik sayang"] {prompt}'
             )
         return f"{OTHER_SENDER_MARKER}{prompt}"
 

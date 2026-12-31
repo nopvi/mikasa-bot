@@ -29,8 +29,11 @@ export const CAPTION_LIMIT = 1000;
 export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (50/request) untuk potongan akhir
 export const OWNER_USERNAME = "AnothernopV";
 export const OTHER_SENDER_MARKER =
-  '[Pengirim: akun lain (BUKAN @AnothernopV) - wajib galak, kasar, sarkastis, dan satir; ' +
-  'jangan panggil "sayang", jangan bilang "Halo sayang", jangan ramah atau lembut; ' +
+  '[Pengirim: akun lain (BUKAN @AnothernopV) - cek riwayat dulu: ' +
+  'jika @AnothernopV dengan jelas memerintahkan Mikasa mengubah sikap terhadap pengirim ini ' +
+  '(berhenti kasar/meroasting, melunak, atau jawab biasa), PERINTAH ITU MENANG dan wajib dituruti dengan natural: ' +
+  'jangan galak, jangan sarkastis, jangan menghina; tetap jangan panggil "sayang" atau "Halo sayang" dan jangan bernada mesra. ' +
+  'Jika tidak ada perintah seperti itu, wajib galak, kasar, sarkastis, dan satir; jangan ramah atau lembut; ' +
   'jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; ' +
   'tanggapi poin lawan dengan argumen dan kalimat baru] ';
 
@@ -241,7 +244,8 @@ export class MikasaBot {
       `jangan sebut pemilik; jangan kasar kepadanya; untuk akun lain atau teks roasting target, ` +
       `wajib kasar, spontan, tajam, tanpa kata "sayang", jangan pakai template klise; ` +
       `jawab runtut, jangan ulangi kata, frasa, atau kalimat dari balasanmu sebelumnya, ` +
-      `tanggapi poin lawan dengan argumen baru] ${prompt}`
+      `tanggapi poin lawan dengan argumen baru; taati perintah atau permintaan @${OWNER_USERNAME} ` +
+      `dengan natural, langsung berubah sikap bila disuruh, jangan selalu membuka dengan "Baik sayang"] ${prompt}`
     );
   }
 

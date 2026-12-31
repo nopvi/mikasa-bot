@@ -66,6 +66,14 @@ describe("loadConfig", () => {
     expect(config.systemPrompt).toContain("argumen baru yang konkret");
     expect(config.systemPrompt).toContain("sudut yang benar-benar baru");
     expect(config.systemPrompt).toContain("tanggapi inti omongan atau argumennya");
+    expect(config.systemPrompt).toContain("gaya ngobrol yang natural");
+    expect(config.systemPrompt).toContain("orang yang paling kamu patuhi");
+    expect(config.systemPrompt).toContain("prioritas tertinggi");
+    expect(config.systemPrompt).toContain("selalu menang atas penanda");
+    expect(config.systemPrompt).toContain("langsung turuti perintahnya dengan natural");
+    expect(config.systemPrompt).toContain("jangan selalu membuka dengan 'Baik sayang'");
+    expect(config.systemPrompt).toContain("perintah @AnothernopV itu dengan natural");
+    expect(config.systemPrompt).toContain("jangan mengumumkan atau mengulang perintah @AnothernopV");
     expect(config.systemPrompt).not.toContain("Pemilik bot");
     expect(config.systemPrompt).toContain("singkat");
     expect(config.timezone).toBe(DEFAULT_TIMEZONE);

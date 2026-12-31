@@ -79,6 +79,14 @@ def test_minimal_config_defaults():
     assert "argumen baru yang konkret" in config.system_prompt
     assert "sudut yang benar-benar baru" in config.system_prompt
     assert "tanggapi inti omongan atau argumennya" in config.system_prompt
+    assert "gaya ngobrol yang natural" in config.system_prompt
+    assert "orang yang paling kamu patuhi" in config.system_prompt
+    assert "prioritas tertinggi" in config.system_prompt
+    assert "selalu menang atas penanda" in config.system_prompt
+    assert "langsung turuti perintahnya dengan natural" in config.system_prompt
+    assert "jangan selalu membuka dengan 'Baik sayang'" in config.system_prompt
+    assert "perintah @AnothernopV itu dengan natural" in config.system_prompt
+    assert "jangan mengumumkan atau mengulang perintah @AnothernopV" in config.system_prompt
     assert "Pemilik bot" not in config.system_prompt
     assert "singkat" in config.system_prompt
     assert config.timezone == DEFAULT_TIMEZONE
