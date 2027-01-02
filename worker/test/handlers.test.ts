@@ -1397,3 +1397,51 @@ describe("sticker anti-spam", () => {
     expect(telegram.liveRecords().every((record) => !record.text.includes("di-mute"))).toBe(true);
   });
 });
+
+describe("random text reply", () => {
+  const randomText =
+    "@()@)11/2)2)2($($($($(##-1:2;828!82;82;8#7#8#+2-27-27-82+32'91_01_/1'/7'/71'/72'/+:+/'+(@'9-@'08-208:28";
+
+  it("replies 'o' in private without calling the model", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Seharusnya tidak dipakai."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const message = makeMessage({ text: randomText });
+
+    await bot.handleUpdate(makeUpdate(message));
+
+    expect(gemini.streamCalls).toHaveLength(0);
+    expect(telegram.lastLive().text).toBe("o");
+    expect(telegram.lastLive().replyToMessageId).toBe(message.message_id);
+    expect(store.getHistory(10)).toEqual([]);
+  });
+
+  it("replies 'o' in groups with or without mention", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Seharusnya tidak dipakai."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    for (const text of [randomText, "asdfghjkl", "@mikasa_bot qwertyuiop"]) {
+      await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text })));
+    }
+
+    expect(gemini.streamCalls).toHaveLength(0);
+    expect(telegram.liveRecords().map((record) => record.text)).toEqual(["o", "o", "o"]);
+  });
+
+  it("keeps owner-insult defense priority over 'o'", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Dasar kurang ajar."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "nop jelek" })));
+
+    expect(gemini.streamCalls).toHaveLength(1);
+    expect(telegram.lastLive().text).not.toBe("o");
+  });
+});

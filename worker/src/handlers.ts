@@ -16,6 +16,7 @@ import {
 import { DEFAULT_CHUNK_LIMIT, escapeHtml, htmlToPlain, renderChunks } from "./formatting";
 import type { Attachment, GeminiApi, ImageResult } from "./gemini";
 import { GeminiError } from "./gemini";
+import { isRandomText } from "./gibberish";
 import { MAX_MEMORY_CONTENT_LENGTH, extractMemories, formatGrowthContext } from "./memory";
 import {
   OWNER_USERNAME as OWNER_ACCOUNT,
@@ -370,7 +371,8 @@ export class MikasaBot {
       this.isMentioned(message) ||
       this.isOwnerMentioned(message) ||
       this.isReplyToBot(message) ||
-      this.isOwnerInsultMessage(message)
+      this.isOwnerInsultMessage(message) ||
+      isRandomText(message.text)
     );
   }
 
@@ -977,6 +979,10 @@ export class MikasaBot {
     if (!message.text) return;
     if (this.isOtherBot(message) || !this.shouldRespond(message)) return;
     const prompt = this.extractPrompt(message.text);
+    if (!this.isOwnerInsultMessage(message) && isRandomText(prompt)) {
+      await this.sendReply(message, "o");
+      return;
+    }
     const replied = message.reply_to_message;
     if (replied && this.hasSupportedMedia(replied)) {
       await this.respondWithMedia(message, replied, prompt);

@@ -1351,3 +1351,50 @@ async def test_sticker_mute_failure_is_handled_gracefully(config, db, monkeypatc
         now[0] += 1
     assert api.restrictions == []
     assert "di-mute" not in " ".join(rec["text"] for rec in api.live_messages())
+
+
+# ----------------------------------------------------- balasan teks acak
+RANDOM_TEXT = (
+    "@()@)11/2)2)2($($($($(##-1:2;828!82;82;8#7#8#+2-27-27-82+32'91_01_/1'/7'/71'/72'/+:+/'+(@'9-@'08-208:28"
+)
+
+
+async def test_random_text_replies_o_without_calling_ai(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Seharusnya tidak dipakai."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, text=RANDOM_TEXT)
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert api.live_messages()[-1]["text"] == "o"
+    assert api.live_messages()[-1]["replies_to"] == msg.message_id
+    assert db.get_history(100, 10) == []
+
+
+async def test_random_text_in_group_replies_o_with_or_without_mention(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Seharusnya tidak dipakai."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    for text in [RANDOM_TEXT, "asdfghjkl", "@mikasa_bot qwertyuiop"]:
+        msg = FakeMessage(api, chat=group, text=text)
+        await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert gemini.calls == []
+    assert [rec["text"] for rec in api.live_messages()] == ["o", "o", "o"]
+
+
+async def test_owner_insult_takes_priority_over_random_text_reply(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Dasar kurang ajar."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+    msg = FakeMessage(api, chat=group, text="nop jelek")
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert len(gemini.calls) == 1
+    assert api.live_messages()[-1]["text"] != "o"

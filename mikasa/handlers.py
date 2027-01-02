@@ -34,6 +34,7 @@ from .files import (
 )
 from .formatting import DEFAULT_CHUNK_LIMIT, html_to_plain, render_chunks
 from .gemini import Attachment, GeminiError, GeminiService
+from .gibberish import is_random_text
 from .memory import MAX_MEMORY_CONTENT_LENGTH, extract_memories, format_growth_context
 from .owner import (
     OWNER_USERNAME,
@@ -327,6 +328,7 @@ class MikasaBot:
             or self._is_owner_mentioned(message)
             or self._is_reply_to_bot(message)
             or self._is_owner_insult_message(message)
+            or is_random_text(message.text)
         )
 
     def _extract_prompt(self, text: str | None) -> str:
@@ -858,6 +860,9 @@ class MikasaBot:
         if self._is_other_bot(message) or not self._should_respond(message):
             return
         prompt = self._extract_prompt(message.text)
+        if not self._is_owner_insult_message(message) and is_random_text(prompt):
+            await message.reply_text("o", do_quote=True)
+            return
         replied = message.reply_to_message
         if replied is not None and self._has_supported_media(replied):
             await self._respond_with_media(message, replied, context, prompt)
