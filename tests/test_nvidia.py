@@ -431,3 +431,14 @@ async def test_generate_image_is_unsupported_on_nvidia():
             await service.generate_image(prompt="kucing")
     finally:
         await service.aclose()
+
+
+async def test_system_instruction_includes_memory_context():
+    config = make_nvidia_config()
+    async with make_client(lambda request: httpx.Response(500)) as client:
+        service = NvidiaService(config, client)
+        instruction = service.system_instruction(system_context="MEMORI: @budi suka kopi")
+        assert "MEMORI: @budi suka kopi" in instruction
+        assert "web_search" in instruction
+        plain = service.system_instruction(system_context="")
+        assert "MEMORI" not in plain

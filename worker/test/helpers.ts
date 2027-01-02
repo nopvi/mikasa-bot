@@ -83,6 +83,13 @@ export class FakeTelegram implements TelegramApi {
   deleted: number[] = [];
   getFileCalls: string[] = [];
   downloadCalls: string[] = [];
+  restrictions: Array<{
+    chatId: number;
+    userId: number;
+    permissions: Record<string, boolean>;
+    untilDate: number;
+  }> = [];
+  restrictError: TelegramApiError | null = null;
 
   private readonly defaultBytes = new TextEncoder().encode("FILEDATA");
 
@@ -197,6 +204,20 @@ export class FakeTelegram implements TelegramApi {
 
   async getChatMember(_chatId: number, _userId: number): Promise<{ status: string }> {
     return { status: this.memberStatus };
+  }
+
+  async restrictChatMember(
+    chatId: number,
+    userId: number,
+    permissions: Record<string, boolean>,
+    untilDate: number,
+  ): Promise<void> {
+    if (this.restrictError) {
+      const err = this.restrictError;
+      this.restrictError = null;
+      throw err;
+    }
+    this.restrictions.push({ chatId, userId, permissions, untilDate });
   }
 }
 

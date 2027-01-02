@@ -40,6 +40,7 @@ class FakeClient:
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]:
         self.calls.append(
             {
@@ -47,6 +48,7 @@ class FakeClient:
                 "history": list(history),
                 "prompt": prompt,
                 "attachments": attachments,
+                "system_context": system_context,
             }
         )
         for chunk in self.chunks:
@@ -322,6 +324,7 @@ class ModelScriptedNvidia:
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]:
         self.calls.append(model)
         error = self.errors.get(model)

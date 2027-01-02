@@ -25,6 +25,7 @@ class ChatService(Protocol):
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]: ...
 
     async def generate_image(
@@ -60,6 +61,7 @@ class ModelRouter:
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]:
         items = list(attachments or ())
         eligible = [candidate for candidate in self._candidates if candidate.supports(items)]
@@ -80,6 +82,7 @@ class ModelRouter:
                     history=history,
                     prompt=prompt,
                     attachments=attachments,
+                    system_context=system_context,
                 ):
                     if not piece:
                         continue

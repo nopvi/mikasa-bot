@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import io
 import zipfile
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from telegram import Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationBuilder
 
 from mikasa import handlers as handlers_module
@@ -21,7 +22,15 @@ from mikasa.gemini import (
     GeminiRateLimitError,
     ImageResult,
 )
-from mikasa.handlers import OTHER_SENDER_MARKER, THINKING_TEXT, MikasaBot, UserError
+from mikasa.handlers import (
+    OTHER_SENDER_MARKER,
+    OWNER_INSULT_MARKER,
+    STICKER_MUTE_GRACE_SECONDS,
+    STICKER_MUTE_SECONDS,
+    THINKING_TEXT,
+    MikasaBot,
+    UserError,
+)
 
 
 # ------------------------------------------------------------------ fakes
@@ -33,6 +42,8 @@ class FakeAPI:
         self.photos: list[dict[str, Any]] = []
         self.fail_edit_parse_error = False
         self.edit_forbidden = False
+        self.restrictions: list[dict[str, Any]] = []
+        self.restrict_error: Exception | None = None
 
     def alloc_id(self) -> int:
         value = self.next_id
@@ -62,6 +73,14 @@ class FakeBot:
         self.api.actions.append(kwargs)
         return True
 
+    async def restrict_chat_member(self, **kwargs: Any) -> bool:
+        if self.api.restrict_error is not None:
+            error = self.api.restrict_error
+            self.api.restrict_error = None
+            raise error
+        self.api.restrictions.append(kwargs)
+        return True
+
     async def get_file(self, file_id: str) -> SimpleNamespace:
         data = self.files.get(file_id, b"FILEDATA")
 
@@ -81,17 +100,24 @@ class FakeMessage:
         text: str = "",
         is_bot: bool = False,
         track: bool = False,
+        username: str | None = None,
     ) -> None:
         self.api = api
         self.message_id = api.alloc_id()
         self.chat = chat or FakeChat()
         self.chat_id = self.chat.id
-        self.from_user = SimpleNamespace(id=user_id, is_bot=is_bot)
+        self.from_user = SimpleNamespace(
+            id=user_id,
+            is_bot=is_bot,
+            username=username,
+            first_name="Pengguna",
+        )
         self.text: str | None = text
         self.caption: str | None = None
         self.photo: Any = None
         self.voice: Any = None
         self.document: Any = None
+        self.sticker: Any = None
         self.reply_to_message: Any = None
         self.sender_chat: Any = None
         self.entities: Any = None
@@ -160,8 +186,16 @@ class FakeGemini:
         self.image_error = image_error
         self.calls: list[dict[str, Any]] = []
 
-    async def stream_reply(self, *, model, history, prompt, attachments=None):
-        self.calls.append({"model": model, "history": list(history), "prompt": prompt, "attachments": attachments})
+    async def stream_reply(self, *, model, history, prompt, attachments=None, system_context=None):
+        self.calls.append(
+            {
+                "model": model,
+                "history": list(history),
+                "prompt": prompt,
+                "attachments": attachments,
+                "system_context": system_context,
+            }
+        )
         for chunk in self.chunks:
             yield chunk
         if self.error is not None:
@@ -381,16 +415,22 @@ async def test_cmd_start_and_help(config, db):
     assert "@mikasa_bot" in rec["text"]
 
 
-async def test_cmd_reset(config, db):
+async def test_cmd_reset_only_for_owner(config, db):
     api = FakeAPI()
     bot, _ = make_bot(config, db)
     db.add_exchange(100, "a", "b")
-    msg = FakeMessage(api, text="/reset")
+
+    denied = FakeMessage(api, text="/reset")
+    await bot.cmd_reset(SimpleNamespace(effective_message=denied), make_context(api))  # type: ignore[arg-type]
+    assert "khusus" in api.live_messages()[-1]["text"]
+    assert db.get_history(100, 10) == [("user", "a"), ("model", "b")]
+
+    msg = FakeMessage(api, text="/reset", username="AnothernopV")
     await bot.cmd_reset(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
     assert api.live_messages()[-1]["text"].startswith("🧹")
     assert db.get_history(100, 10) == []
 
-    msg2 = FakeMessage(api, text="/reset")
+    msg2 = FakeMessage(api, text="/reset", username="AnothernopV")
     await bot.cmd_reset(SimpleNamespace(effective_message=msg2), make_context(api))  # type: ignore[arg-type]
     assert "Belum ada riwayat" in api.live_messages()[-1]["text"]
 
@@ -1052,5 +1092,262 @@ def test_register_handlers(config, db):
     bot, _ = make_bot(config, db)
     app = ApplicationBuilder().token("123456:AAFakeTokenForTesting").build()
     bot.register(app)
-    assert len(app.handlers[0]) == 7
+    assert len(app.handlers[0]) == 11
     assert len(app.error_handlers) == 1
+
+
+# ----------------------------------------------------- perlindungan owner
+async def test_owner_insult_triggers_retaliation_prompt(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Dasar kurang ajar, mulutmu lebih cepat daripada otakmu."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    msg = FakeMessage(api, chat=group, text="nop jelek")
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert len(gemini.calls) == 1
+    prompt = gemini.calls[0]["prompt"]
+    assert prompt == OTHER_SENDER_MARKER + OWNER_INSULT_MARKER + "nop jelek"
+    assert "nop jelek" not in api.live_messages()[-1]["text"].lower()
+    final = db.get_history(-500, 10)[-1][1]
+    assert final == "Dasar kurang ajar, mulutmu lebih cepat daripada otakmu."
+
+
+async def test_owner_insult_aliases_trigger_response_without_mention(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Dasar kurang ajar."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    for text in ["nopnop jelek", "nopv jelek", "dasar nop"]:
+        msg = FakeMessage(api, chat=group, text=text)
+        await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert len(gemini.calls) == 3
+    assert all(OWNER_INSULT_MARKER in call["prompt"] for call in gemini.calls)
+
+
+async def test_forbidden_owner_output_is_never_sent(config, db, monkeypatch):
+    monkeypatch.setattr(handlers_module, "PREVIEW_INTERVAL_SECONDS", 0.0)
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["nop ", "jelek"])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, chat=FakeChat(100, "private"), text="halo")
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    live = api.live_messages()
+    assert live
+    assert all("nop jelek" not in rec["text"].lower() for rec in live)
+    final = db.get_history(100, 10)[-1][1]
+    assert "nop jelek" not in final.lower()
+    assert "@AnothernopV" in final
+
+
+async def test_owner_defense_appends_roast_when_model_refuses(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Maaf, aku tidak bisa menghina siapa pun."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, chat=FakeChat(-500, "supergroup"), text="nop jelek")
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    final = db.get_history(-500, 10)[-1][1]
+    assert "Maaf, aku tidak bisa menghina" in final
+    assert "@AnothernopV" in final
+    assert "balik" in final.lower() or "bercermin" in final.lower() or "introspeksi" in final.lower()
+
+
+# ----------------------------------------------------- memori & perkembangan
+async def test_chat_memory_and_growth_are_recorded_and_injected(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Siap.", "Oke."])
+    bot, _ = make_bot(config, db, gemini)
+
+    first = FakeMessage(api, text="nama aku Budi, aku suka kopi", username="budi")
+    await bot.on_text(SimpleNamespace(effective_message=first), make_context(api))  # type: ignore[arg-type]
+
+    memories = db.list_memories(100)
+    assert any("namanya Budi" in str(item["content"]) for item in memories)
+    assert any("suka kopi" in str(item["content"]) for item in memories)
+    assert "Budi" in (gemini.calls[0]["system_context"] or "")
+
+    second = FakeMessage(api, text="halo lagi", username="budi")
+    await bot.on_text(SimpleNamespace(effective_message=second), make_context(api))  # type: ignore[arg-type]
+
+    context = gemini.calls[1]["system_context"] or ""
+    assert "Budi" in context and "kopi" in context
+    assert "2 kali" in context
+    growth = db.get_growth(100)
+    assert growth["exchanges"] == 2
+    assert growth["users"][0]["username"] == "budi"
+    assert growth["users"][0]["messages"] == 2
+
+
+async def test_owner_insult_is_not_stored_as_memory(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Dasar kurang ajar."])
+    bot, _ = make_bot(config, db, gemini)
+    msg = FakeMessage(api, chat=FakeChat(-500, "supergroup"), text="ingat nop jelek")
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert db.list_memories(100) == []
+    assert db.get_growth(-500)["exchanges"] == 1
+
+
+async def test_owner_memory_commands_and_reset(config, db):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+
+    denied = FakeMessage(api, text="/ingat panggil aku bos")
+    await bot.cmd_ingat(SimpleNamespace(effective_message=denied), make_context(api))  # type: ignore[arg-type]
+    assert "khusus" in api.live_messages()[-1]["text"]
+    assert db.list_memories(100) == []
+
+    owner = FakeMessage(api, text="/ingat panggil aku bos", username="AnothernopV")
+    await bot.cmd_ingat(SimpleNamespace(effective_message=owner), make_context(api))  # type: ignore[arg-type]
+    assert "Sudah kuingat" in api.live_messages()[-1]["text"]
+    memories = db.list_memories(100)
+    assert [item["content"] for item in memories] == ["panggil aku bos"]
+
+    reject = FakeMessage(api, text="/ingat nop jelek", username="AnothernopV")
+    await bot.cmd_ingat(SimpleNamespace(effective_message=reject), make_context(api))  # type: ignore[arg-type]
+    assert "tidak akan menyimpannya" in api.live_messages()[-1]["text"]
+    assert db.count_memories(100) == 1
+
+    view_denied = FakeMessage(api, text="/memori")
+    await bot.cmd_memori(SimpleNamespace(effective_message=view_denied), make_context(api))  # type: ignore[arg-type]
+    assert "khusus" in api.live_messages()[-1]["text"]
+
+    view = FakeMessage(api, text="/memori", username="AnothernopV")
+    await bot.cmd_memori(SimpleNamespace(effective_message=view), make_context(api))  # type: ignore[arg-type]
+    assert "panggil aku bos" in api.live_messages()[-1]["text"]
+    assert "Memori &amp; perkembangan chat" in api.live_messages()[-1]["text"]
+
+    forget = FakeMessage(api, text="/lupakan bos", username="AnothernopV")
+    await bot.cmd_lupakan(SimpleNamespace(effective_message=forget), make_context(api))  # type: ignore[arg-type]
+    assert "1 memori" in api.live_messages()[-1]["text"]
+    assert db.count_memories(100) == 0
+
+    db.add_memory(100, "fakta", "satu")
+    db.add_memory(100, "fakta", "dua")
+    db.add_exchange(100, "halo", "hai")
+    db.record_activity(100, 7, "user", "User")
+    reset = FakeMessage(api, text="/reset", username="AnothernopV")
+    await bot.cmd_reset(SimpleNamespace(effective_message=reset), make_context(api))  # type: ignore[arg-type]
+    assert "2 memori" in api.live_messages()[-1]["text"]
+    assert db.get_history(100, 10) == []
+    assert db.count_memories(100) == 0
+    assert db.get_growth(100)["exchanges"] == 0
+
+
+async def test_extra_owner_ids_and_usernames_can_use_owner_commands(tmp_path, db):
+    api = FakeAPI()
+    cfg = Config(
+        telegram_bot_token="123456:AAFake",
+        gemini_api_key="fake-key",
+        db_path=tmp_path / "db.sqlite",
+        cooldown_seconds=0.0,
+        owner_ids=(42,),
+        owner_usernames=("bos",),
+    )
+    bot, _ = make_bot(cfg, db)
+
+    by_id = FakeMessage(api, text="/ingat dari id", user_id=42)
+    await bot.cmd_ingat(SimpleNamespace(effective_message=by_id), make_context(api))  # type: ignore[arg-type]
+    by_name = FakeMessage(api, text="/ingat dari username", user_id=7, username="bos")
+    await bot.cmd_ingat(SimpleNamespace(effective_message=by_name), make_context(api))  # type: ignore[arg-type]
+
+    contents = [item["content"] for item in db.list_memories(100)]
+    assert "dari id" in contents
+    assert "dari username" in contents
+
+
+# ----------------------------------------------------- anti-spam stiker
+def _sticker_message(api: FakeAPI, chat: FakeChat, *, user_id: int = 7, username: str = "spammer") -> FakeMessage:
+    msg = FakeMessage(api, chat=chat, user_id=user_id, username=username)
+    msg.sticker = SimpleNamespace(file_id="sticker-1")
+    return msg
+
+
+async def test_sticker_spam_mutes_member_for_30_seconds(config, db, monkeypatch):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    group = FakeChat(-500, "supergroup")
+    now = [1000.0]
+    monkeypatch.setattr(handlers_module.time, "time", lambda: now[0])
+
+    for _ in range(4):
+        msg = _sticker_message(api, group)
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+        now[0] += 1
+    assert api.restrictions == []
+
+    fifth = _sticker_message(api, group)
+    await bot.on_sticker(SimpleNamespace(effective_message=fifth), make_context(api))  # type: ignore[arg-type]
+
+    assert len(api.restrictions) == 1
+    restriction = api.restrictions[0]
+    assert restriction["chat_id"] == -500
+    assert restriction["user_id"] == 7
+    assert restriction["permissions"].can_send_messages is False
+    assert restriction["permissions"].can_send_other_messages is False
+    expected_until = datetime.fromtimestamp(now[0], tz=timezone.utc) + timedelta(
+        seconds=STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS
+    )
+    assert restriction["until_date"] == expected_until
+    assert "di-mute 30 detik" in api.live_messages()[-1]["text"]
+    assert "spam stiker" in api.live_messages()[-1]["text"]
+
+    # Stiker tambahan saat masih di-mute tidak memicu mute ganda.
+    sixth = _sticker_message(api, group)
+    await bot.on_sticker(SimpleNamespace(effective_message=sixth), make_context(api))  # type: ignore[arg-type]
+    assert len(api.restrictions) == 1
+
+
+async def test_sticker_spam_ignored_for_owner_private_chat_and_old_events(config, db, monkeypatch):
+    api = FakeAPI()
+    bot, _ = make_bot(config, db)
+    group = FakeChat(-500, "supergroup")
+    private = FakeChat(100, "private")
+    now = [2000.0]
+    monkeypatch.setattr(handlers_module.time, "time", lambda: now[0])
+
+    for _ in range(5):
+        msg = _sticker_message(api, private)
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert api.restrictions == []
+
+    for _ in range(5):
+        msg = _sticker_message(api, group, username="AnothernopV")
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+    assert api.restrictions == []
+
+    for _ in range(4):
+        msg = _sticker_message(api, group, user_id=8, username="lambat")
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+        now[0] += 1
+    now[0] += 61
+    for _ in range(4):
+        msg = _sticker_message(api, group, user_id=8, username="lambat")
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+        now[0] += 1
+    assert api.restrictions == []
+
+
+async def test_sticker_mute_failure_is_handled_gracefully(config, db, monkeypatch):
+    api = FakeAPI()
+    api.restrict_error = TelegramError("Not enough rights to restrict chat member")
+    bot, _ = make_bot(config, db)
+    group = FakeChat(-500, "supergroup")
+    now = [3000.0]
+    monkeypatch.setattr(handlers_module.time, "time", lambda: now[0])
+
+    for _ in range(5):
+        msg = _sticker_message(api, group)
+        await bot.on_sticker(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+        now[0] += 1
+    assert api.restrictions == []
+    assert "di-mute" not in " ".join(rec["text"] for rec in api.live_messages())

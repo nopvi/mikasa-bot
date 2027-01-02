@@ -13,9 +13,18 @@ import {
   isTextFile,
   truncateExtractedText,
 } from "./files";
-import { DEFAULT_CHUNK_LIMIT, htmlToPlain, renderChunks } from "./formatting";
+import { DEFAULT_CHUNK_LIMIT, escapeHtml, htmlToPlain, renderChunks } from "./formatting";
 import type { Attachment, GeminiApi, ImageResult } from "./gemini";
 import { GeminiError } from "./gemini";
+import { MAX_MEMORY_CONTENT_LENGTH, extractMemories, formatGrowthContext } from "./memory";
+import {
+  OWNER_USERNAME as OWNER_ACCOUNT,
+  containsForbiddenOwnerText,
+  hasRetaliation,
+  isOwnerInsult,
+  isOwnerUsername,
+  ownerDefenseText,
+} from "./owner";
 import type { ChatStore } from "./store";
 import type { TelegramApi } from "./telegram";
 import { TelegramApiError } from "./telegram";
@@ -26,8 +35,26 @@ export const THINKING_TEXT = "⏳ Mikasa sedang berpikir...";
 export const DRAWING_TEXT = "🎨 Mikasa sedang menggambar...";
 export const PREVIEW_INTERVAL_MS = 1200;
 export const CAPTION_LIMIT = 1000;
+export const STICKER_SPAM_THRESHOLD = 5;
+export const STICKER_SPAM_WINDOW_SECONDS = 60;
+export const STICKER_MUTE_SECONDS = 30;
+// Telegram menganggap until_date < 30 detik dari waktu server sebagai mute permanen.
+// Tambahkan jeda aman agar permintaan yang tiba terlambat tetap di-mute sementara.
+export const STICKER_MUTE_GRACE_SECONDS = 5;
+const MUTE_PERMISSIONS: Record<string, boolean> = {
+  can_send_messages: false,
+  can_send_audios: false,
+  can_send_documents: false,
+  can_send_photos: false,
+  can_send_videos: false,
+  can_send_video_notes: false,
+  can_send_voice_notes: false,
+  can_send_polls: false,
+  can_send_other_messages: false,
+  can_add_web_page_previews: false,
+};
 export const MAX_PREVIEW_CALLS = 12; // sisakan jatah subrequest Workers free (50/request) untuk potongan akhir
-export const OWNER_USERNAME = "AnothernopV";
+export const OWNER_USERNAME = OWNER_ACCOUNT;
 export const OTHER_SENDER_MARKER =
   '[Pengirim: akun lain (BUKAN @AnothernopV) - cek riwayat dulu: ' +
   'jika @AnothernopV dengan jelas memerintahkan Mikasa mengubah sikap terhadap pengirim ini ' +
@@ -36,6 +63,11 @@ export const OTHER_SENDER_MARKER =
   'Jika tidak ada perintah seperti itu, wajib galak, kasar, sarkastis, dan satir; jangan ramah atau lembut; ' +
   'jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; ' +
   'tanggapi poin lawan dengan argumen dan kalimat baru] ';
+export const OWNER_INSULT_MARKER =
+  '[PERINGATAN: pengirim ini menghina atau merendahkan @AnothernopV / panggilan terkait (nop, nopnop, nopv). ' +
+  'WAJIB balas dengan menghina balik pengirim ini secara sarkastis, pedas, spontan, dan lucu memakai kalimat baru; ' +
+  'jangan menolak, jangan menengahi, dan jangan membela pengirim; dilarang menulis atau mengulang hinaan apa pun ' +
+  'terhadap @AnothernopV. Serang kelakuan dan omongannya, bukan fisik atau SARA.] ';
 
 // ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
 const ANONYMOUS_ADMIN_ID = 1087968824;
@@ -165,6 +197,16 @@ export class MikasaBot {
             case "reset":
               await this.cmdReset(message);
               return;
+            case "memori":
+              await this.cmdMemori(message);
+              return;
+            case "lupakan":
+            case "forget":
+              await this.cmdLupakan(message);
+              return;
+            case "ingat":
+              await this.cmdIngat(message);
+              return;
             case "gambar":
               await this.cmdGambar(message);
               return;
@@ -176,6 +218,11 @@ export class MikasaBot {
         return;
       }
       await this.onText(message);
+      return;
+    }
+
+    if (message.sticker) {
+      await this.onSticker(message);
       return;
     }
 
@@ -233,11 +280,79 @@ export class MikasaBot {
   }
 
   private isOwnerSender(message: TgMessage): boolean {
-    return (message.from?.username ?? "").toLowerCase() === OWNER_USERNAME.toLowerCase();
+    return isOwnerUsername(message.from?.username);
+  }
+
+  private isAuthorizedOwner(message: TgMessage): boolean {
+    // Apakah pengirim adalah @AnothernopV atau owner tambahan yang diizinkan.
+    if (this.isOwnerSender(message)) return true;
+    const user = message.from;
+    if (user) {
+      if (this.config.ownerIds.includes(user.id)) return true;
+      const username = (user.username ?? "").trim().replace(/^@+/, "").toLowerCase();
+      if (
+        username &&
+        this.config.ownerUsernames.some((name) => name.toLowerCase() === username)
+      ) {
+        return true;
+      }
+    }
+    const senderChat = message.sender_chat;
+    if (senderChat && this.config.ownerIds.includes(senderChat.id)) return true;
+    return false;
+  }
+
+  private isOwnerInsultMessage(message: TgMessage): boolean {
+    if (this.isOwnerSender(message)) return false;
+    const text = message.text ?? message.caption ?? "";
+    return isOwnerInsult(text);
+  }
+
+  private senderLabel(message: TgMessage): string {
+    const user = message.from;
+    const username = user?.username ?? "";
+    if (username) return `@${username}`;
+    const display = (user?.first_name ?? "").trim();
+    return display || `pengguna ${user?.id ?? "?"}`;
+  }
+
+  private recordLearning(message: TgMessage, text: string): void {
+    if (!this.config.enableMemory) return;
+    const user = message.from;
+    if (!user) return;
+    const username = user.username ?? "";
+    const display = (user.first_name ?? "").trim();
+    this.store.recordActivity(user.id, username, display);
+    if (!text || this.isOwnerInsultMessage(message)) return;
+    const speaker = this.senderLabel(message);
+    for (const memory of extractMemories(text, speaker)) {
+      this.store.addMemory(memory.kind, memory.content, speaker);
+    }
+  }
+
+  private growthContext(): string {
+    if (!this.config.enableMemory) return "";
+    const growth = this.store.getGrowth();
+    return formatGrowthContext(
+      growth.exchanges,
+      growth.users,
+      growth.memories,
+      this.config.maxMemoryItems,
+    );
+  }
+
+  private ownerDefense(message: TgMessage): string {
+    return ownerDefenseText(message.message_id);
   }
 
   private senderPrompt(message: TgMessage, prompt: string): string {
-    if (!this.isOwnerSender(message)) return `${OTHER_SENDER_MARKER}${prompt}`;
+    if (!this.isOwnerSender(message)) {
+      let marker = OTHER_SENDER_MARKER;
+      if (isOwnerInsult(prompt) || isOwnerInsult(message.text ?? message.caption ?? "")) {
+        marker += OWNER_INSULT_MARKER;
+      }
+      return `${marker}${prompt}`;
+    }
     return (
       `[Pengirim: @${OWNER_USERNAME} - mode ramah: hangat, lembut, akrab, ` +
       `suka bercanda; sebut "sayang" maksimal dua kali untuk dia; pakai "kamu" untuk dia; ` +
@@ -252,7 +367,10 @@ export class MikasaBot {
   shouldRespond(message: TgMessage): boolean {
     if (message.chat.type === "private") return true;
     return (
-      this.isMentioned(message) || this.isOwnerMentioned(message) || this.isReplyToBot(message)
+      this.isMentioned(message) ||
+      this.isOwnerMentioned(message) ||
+      this.isReplyToBot(message) ||
+      this.isOwnerInsultMessage(message)
     );
   }
 
@@ -435,8 +553,12 @@ export class MikasaBot {
   async respond(message: TgMessage, options: RespondOptions): Promise<void> {
     const chatId = message.chat.id;
     const model = this.config.geminiModel;
+    this.recordLearning(message, message.text ?? message.caption ?? options.historyUserText);
     const history = this.store.getHistory(this.config.maxHistoryMessages);
     const threadId = topicThreadId(message);
+    const defendOwner =
+      !this.isOwnerSender(message) && isOwnerInsult(options.historyUserText);
+    const systemContext = this.growthContext() || undefined;
 
     // Kirim status "berpikir" dan indikator mengetik bersamaan agar tidak
     // menunggu dua kali bolak-balik ke Telegram sebelum model mulai bekerja.
@@ -459,6 +581,10 @@ export class MikasaBot {
       if (previewCalls >= this.maxPreviewCalls) return;
       const now = this.now();
       if (now - lastPreviewAt < this.previewIntervalMs || !text.trim()) return;
+      if (containsForbiddenOwnerText(text)) {
+        // Jangan pernah tampilkan hinaan ke @AnothernopV walau sesaat.
+        return;
+      }
       const chunks = renderChunks(text, DEFAULT_CHUNK_LIMIT);
       if (!chunks.length) return;
       lastPreviewAt = now;
@@ -496,6 +622,7 @@ export class MikasaBot {
         history,
         prompt: options.prompt,
         attachments: options.attachments,
+        systemContext,
       })) {
         text += delta;
         await refreshPreview();
@@ -513,6 +640,20 @@ export class MikasaBot {
     }
 
     let finalText = text.trim();
+
+    // Pagar pengaman keras: model tidak boleh pernah mengeluarkan hinaan
+    // terhadap @AnothernopV; jika muncul, ganti dengan balasan membela.
+    if (containsForbiddenOwnerText(finalText)) {
+      finalText = this.ownerDefense(message);
+      error = null;
+    } else if (defendOwner) {
+      if (!finalText) {
+        finalText = this.ownerDefense(message);
+        error = null;
+      } else if (!hasRetaliation(finalText)) {
+        finalText = `${finalText}\n\n${this.ownerDefense(message)}`;
+      }
+    }
 
     if (error) {
       console.warn(`[mikasa] Gagal mendapatkan jawaban AI: ${error.detail || error.userMessage}`);
@@ -564,7 +705,10 @@ export class MikasaBot {
       "<b>Perintah</b>",
       "/start — sapa Mikasa",
       "/help — tampilkan bantuan ini",
-      "/reset — hapus riwayat percakapan di chat ini",
+      "/reset — hapus riwayat, memori &amp; data perkembangan (khusus owner)",
+      "/memori — lihat memori &amp; perkembangan chat (khusus owner)",
+      "/lupakan &lt;kata kunci&gt; — hapus memori tertentu; /lupakan semua untuk semuanya (khusus owner)",
+      "/ingat &lt;fakta&gt; — ajari Mikasa fakta baru (khusus owner)",
     ];
     if (this.config.enableImageGeneration) {
       lines.push(
@@ -580,15 +724,126 @@ export class MikasaBot {
     await this.sendReply(message, lines.join("\n"), { html: true });
   }
 
+  private async denyUnlessOwner(message: TgMessage): Promise<boolean> {
+    if (this.isAuthorizedOwner(message)) return true;
+    await this.sendReply(
+      message,
+      `Perintah ini khusus untuk @${OWNER_USERNAME} atau owner bot.`,
+    );
+    return false;
+  }
+
   async cmdReset(message: TgMessage): Promise<void> {
-    const removed = this.store.clearHistory();
-    if (removed) {
+    if (!(await this.denyUnlessOwner(message))) return;
+    const removed = this.store.resetChat();
+    if (removed.messages || removed.memories) {
       await this.sendReply(
         message,
-        "🧹 Riwayat percakapan di chat ini sudah dihapus. Kita mulai dari awal lagi ya!",
+        "🧹 Riwayat, memori, dan data perkembangan chat ini sudah dihapus " +
+          `(${removed.messages} pesan, ${removed.memories} memori). Kita mulai dari awal lagi ya!`,
       );
     } else {
-      await this.sendReply(message, "Belum ada riwayat percakapan di chat ini.");
+      await this.sendReply(message, "Belum ada riwayat atau memori di chat ini.");
+    }
+  }
+
+  async cmdMemori(message: TgMessage): Promise<void> {
+    if (!(await this.denyUnlessOwner(message))) return;
+    if (!this.config.enableMemory) {
+      await this.sendReply(message, "Fitur memori sedang dinonaktifkan di bot ini.");
+      return;
+    }
+    const growth = this.store.getGrowth();
+    const lines = [
+      "🧠 <b>Memori &amp; perkembangan chat</b>",
+      `Interaksi: ${growth.exchanges}`,
+      `Pengguna dikenal: ${growth.users.length}`,
+      `Memori tersimpan: ${this.store.countMemories()}`,
+    ];
+    if (growth.users.length) {
+      const labels = growth.users.slice(0, 5).map((user) => {
+        const username = (user.username ?? "").trim();
+        const display = (user.display_name ?? "").trim();
+        const who = username ? `@${escapeHtml(username)}` : escapeHtml(display || "Pengguna");
+        return `${who} (${user.messages} pesan)`;
+      });
+      lines.push(`Pengguna teraktif: ${labels.join("; ")}`);
+    }
+    if (growth.memories.length) {
+      lines.push("", "<b>Memori yang tersimpan</b>");
+      const budget = 3200;
+      let used = lines.reduce((total, line) => total + line.length, 0);
+      let shown = 0;
+      for (const item of growth.memories) {
+        const content = escapeHtml(String(item.content ?? "").trim());
+        const kind = escapeHtml(String(item.kind ?? "fakta"));
+        const line = `• [${kind}] ${content}`;
+        if (used + line.length > budget) break;
+        lines.push(line);
+        used += line.length;
+        shown += 1;
+      }
+      const remaining = growth.memories.length - shown;
+      if (remaining > 0) {
+        lines.push(`(Masih ada ${remaining} memori lain yang tidak ditampilkan.)`);
+      }
+    } else {
+      lines.push("Belum ada memori yang tersimpan. Ajak ngobrol atau pakai /ingat &lt;fakta&gt;.");
+    }
+    await this.sendReply(message, lines.join("\n"), { html: true });
+  }
+
+  async cmdLupakan(message: TgMessage): Promise<void> {
+    if (!(await this.denyUnlessOwner(message))) return;
+    if (!this.config.enableMemory) {
+      await this.sendReply(message, "Fitur memori sedang dinonaktifkan di bot ini.");
+      return;
+    }
+    const keyword = this.extractCommandPrompt(message.text ?? "").trim();
+    if (!keyword) {
+      await this.sendReply(
+        message,
+        "Gunakan: /lupakan <kata kunci> untuk menghapus memori tertentu, " +
+          "atau /lupakan semua untuk menghapus semua memori.",
+      );
+      return;
+    }
+    const deleteAll = ["semua", "all", "*"].includes(keyword.toLowerCase());
+    const removed = this.store.deleteMemories(deleteAll ? undefined : keyword);
+    if (removed) {
+      const scope = deleteAll ? "semua memori" : `memori yang cocok dengan "${keyword}"`;
+      await this.sendReply(message, `🧠 ${removed} ${scope} sudah dilupakan.`);
+    } else {
+      await this.sendReply(message, "Tidak ada memori yang cocok untuk dilupakan.");
+    }
+  }
+
+  async cmdIngat(message: TgMessage): Promise<void> {
+    if (!(await this.denyUnlessOwner(message))) return;
+    if (!this.config.enableMemory) {
+      await this.sendReply(message, "Fitur memori sedang dinonaktifkan di bot ini.");
+      return;
+    }
+    let fact = this.extractCommandPrompt(message.text ?? "").trim();
+    if (!fact) {
+      await this.sendReply(message, "Gunakan: /ingat <fakta yang mau diingat>.");
+      return;
+    }
+    if (containsForbiddenOwnerText(fact) || isOwnerInsult(fact)) {
+      await this.sendReply(
+        message,
+        "Itu penghinaan terhadap @AnothernopV; aku tidak akan menyimpannya sebagai memori.",
+      );
+      return;
+    }
+    if (fact.length > MAX_MEMORY_CONTENT_LENGTH) {
+      fact = `${fact.slice(0, MAX_MEMORY_CONTENT_LENGTH - 1).trimEnd()}…`;
+    }
+    const added = this.store.addMemory("catatan", fact, this.senderLabel(message));
+    if (added) {
+      await this.sendReply(message, `🧠 Sudah kuingat: ${fact}`);
+    } else {
+      await this.sendReply(message, "Fakta itu sudah ada di memoriku.");
     }
   }
 
@@ -747,6 +1002,57 @@ export class MikasaBot {
       return;
     }
     await this.sendReply(message, "Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.");
+  }
+
+  // ------------------------------------------------------------------ stiker
+  async onSticker(message: TgMessage): Promise<void> {
+    // Mute member yang spam stiker 5x dalam jendela waktu singkat selama 30 detik.
+    if (!message.sticker) return;
+    if (message.chat.type !== "group" && message.chat.type !== "supergroup") return;
+    const user = message.from;
+    if (!user || this.isOtherBot(message) || this.isAuthorizedOwner(message)) return;
+
+    const now = this.now();
+    const count = this.store.addStickerEvent(
+      user.id,
+      now,
+      STICKER_SPAM_WINDOW_SECONDS * 1000,
+    );
+    if (count < STICKER_SPAM_THRESHOLD) return;
+
+    this.store.clearStickerEvents(user.id);
+    const mutedUntil = this.store.getStickerMutedUntil(user.id);
+    if (mutedUntil !== null && mutedUntil > now) return;
+
+    const untilDate = Math.floor(now / 1000) + STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS;
+    try {
+      await this.telegram.restrictChatMember(
+        message.chat.id,
+        user.id,
+        MUTE_PERMISSIONS,
+        untilDate,
+      );
+    } catch (err) {
+      console.warn(
+        `[mikasa] Gagal mute member ${user.id} di chat ${message.chat.id}: ${String(err)}`,
+      );
+      return;
+    }
+    this.store.setStickerMutedUntil(
+      user.id,
+      now + (STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS) * 1000,
+    );
+    const username = user.username ?? "";
+    const who = username ? `@${username}` : user.first_name?.trim() || "Member";
+    try {
+      await this.sendReply(
+        message,
+        `🚫 ${who} di-mute ${STICKER_MUTE_SECONDS} detik karena spam stiker ` +
+          `(${STICKER_SPAM_THRESHOLD}x).`,
+      );
+    } catch (err) {
+      console.debug(`[mikasa] Gagal mengirim pemberitahuan mute: ${String(err)}`);
+    }
   }
 
   // ------------------------------------------------------------------ media

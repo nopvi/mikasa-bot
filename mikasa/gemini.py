@@ -100,15 +100,19 @@ class GeminiService:
             log.debug("Gagal menutup client Gemini: %s", exc)
 
     # ------------------------------------------------------------------ config
-    def _system_instruction(self) -> str:
+    def _system_instruction(self, system_context: str | None = None) -> str:
         now = datetime.now(ZoneInfo(self._config.timezone))
-        return (
+        base = (
             f"{self._config.system_prompt}\n\n"
             f"Konteks waktu saat ini: {now.strftime('%A, %d %B %Y, %H:%M')} ({self._config.timezone})."
         )
+        extra = (system_context or "").strip()
+        return f"{base}\n\n{extra}" if extra else base
 
-    def _generation_config(self, model: str) -> types.GenerateContentConfig:
-        kwargs: dict[str, Any] = {"system_instruction": self._system_instruction()}
+    def _generation_config(
+        self, model: str, system_context: str | None = None
+    ) -> types.GenerateContentConfig:
+        kwargs: dict[str, Any] = {"system_instruction": self._system_instruction(system_context)}
         if self._config.max_output_tokens:
             kwargs["max_output_tokens"] = self._config.max_output_tokens
         if self._config.thinking_level:
@@ -149,10 +153,11 @@ class GeminiService:
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]:
         """Stream potongan jawaban teks dari Gemini."""
         contents = self._build_contents(history, prompt, attachments)
-        config = self._generation_config(model)
+        config = self._generation_config(model, system_context)
         produced = False
         finish_reason: Any = None
         block_reason: Any = None

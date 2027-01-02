@@ -89,7 +89,10 @@ const profileSteps = [
       commands: [
         { command: "start", description: "Mulai dan kenalan dengan Mikasa" },
         { command: "help", description: "Bantuan & daftar perintah" },
-        { command: "reset", description: "Hapus riwayat percakapan di chat ini" },
+        { command: "reset", description: "Hapus riwayat & memori (khusus owner)" },
+        { command: "memori", description: "Lihat memori & perkembangan (khusus owner)" },
+        { command: "lupakan", description: "Hapus memori tertentu (khusus owner)" },
+        { command: "ingat", description: "Ajari Mikasa fakta baru (khusus owner)" },
         { command: "gambar", description: "Buat gambar dari deskripsi" },
       ],
     },

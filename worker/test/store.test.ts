@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { ChatStore, MAX_STORED_MESSAGES_PER_CHAT, SEEN_UPDATES_TTL_SECONDS } from "../src/store";
+import {
+  ChatStore,
+  MAX_MEMORIES_PER_CHAT,
+  MAX_STORED_MESSAGES_PER_CHAT,
+  SEEN_UPDATES_TTL_SECONDS,
+} from "../src/store";
 import { SqliteStorage, makeStore } from "./helpers";
 
 describe("ChatStore history", () => {
@@ -139,5 +144,92 @@ describe("ChatStore cooldown", () => {
     expect(store.getCooldown(7)).toBeNull();
     expect(store.getCooldown(8)).toBeNull();
     expect(store.getCooldown(9)).toBe(later);
+  });
+});
+
+
+describe("ChatStore memory and growth", () => {
+  it("records activity per user and accumulates growth", () => {
+    const { store } = makeStore();
+    store.recordActivity(7, "budi", "Budi", 1000);
+    store.recordActivity(7, "budi_baru", "Budi Baru", 2000);
+    store.recordActivity(8, "", "Ani", 3000);
+
+    const growth = store.getGrowth();
+    expect(growth.exchanges).toBe(3);
+    expect(growth.memories).toEqual([]);
+    expect(growth.users[0]).toEqual({
+      user_id: 7,
+      username: "budi_baru",
+      display_name: "Budi Baru",
+      messages: 2,
+    });
+    expect(growth.users[1]).toEqual({
+      user_id: 8,
+      username: "",
+      display_name: "Ani",
+      messages: 1,
+    });
+  });
+
+  it("adds, dedupes, lists, prunes, and deletes memories", () => {
+    const { store } = makeStore();
+    expect(store.addMemory("fakta", "suka kopi", "@budi", 1000)).toBe(true);
+    expect(store.addMemory("fakta", "suka kopi", "@budi", 1001)).toBe(false);
+    store.addMemory("preferensi", "suka teh", "@budi", 1002);
+
+    expect(store.countMemories()).toBe(2);
+    const memories = store.listMemories();
+    expect(memories.map((item) => item.content)).toEqual(["suka teh", "suka kopi"]);
+    expect(memories[0].kind).toBe("preferensi");
+    expect(memories[0].source).toBe("@budi");
+    expect(store.listMemories(0)).toEqual([]);
+
+    expect(store.deleteMemories("KOPI")).toBe(1);
+    expect(store.listMemories().map((item) => item.content)).toEqual(["suka teh"]);
+
+    for (let i = 0; i < MAX_MEMORIES_PER_CHAT + 5; i += 1) {
+      store.addMemory("fakta", `catatan ${i}`, "", 2000 + i);
+    }
+    expect(store.countMemories()).toBe(MAX_MEMORIES_PER_CHAT);
+    expect(store.listMemories()[0].content).toBe(`catatan ${MAX_MEMORIES_PER_CHAT + 4}`);
+
+    expect(store.deleteMemories()).toBe(MAX_MEMORIES_PER_CHAT);
+    expect(store.countMemories()).toBe(0);
+  });
+
+  it("resets chat state including memories, growth, and sticker data", () => {
+    const { store } = makeStore();
+    store.addExchange("halo", "hai");
+    store.addMemory("fakta", "suka kopi");
+    store.recordActivity(7, "budi", "Budi", 1000);
+    store.addStickerEvent(7, 1000, 60_000);
+    store.setStickerMutedUntil(7, 5000);
+
+    expect(store.resetChat()).toEqual({ messages: 2, memories: 1 });
+    expect(store.getHistory(10)).toEqual([]);
+    expect(store.getGrowth()).toEqual({ exchanges: 0, users: [], memories: [] });
+    expect(store.getStickerMutedUntil(7)).toBeNull();
+  });
+});
+
+describe("ChatStore sticker anti-spam", () => {
+  it("counts sticker events within window and clears old events", () => {
+    const { store } = makeStore();
+    expect(store.addStickerEvent(7, 1000, 60_000)).toBe(1);
+    expect(store.addStickerEvent(7, 2000, 60_000)).toBe(2);
+    expect(store.addStickerEvent(8, 3000, 60_000)).toBe(1);
+    expect(store.addStickerEvent(7, 70_000, 60_000)).toBe(1);
+    store.clearStickerEvents(7);
+    expect(store.addStickerEvent(7, 71_000, 60_000)).toBe(1);
+  });
+
+  it("stores and updates mute timestamps", () => {
+    const { store } = makeStore();
+    expect(store.getStickerMutedUntil(7)).toBeNull();
+    store.setStickerMutedUntil(7, 5000);
+    expect(store.getStickerMutedUntil(7)).toBe(5000);
+    store.setStickerMutedUntil(7, 9000);
+    expect(store.getStickerMutedUntil(7)).toBe(9000);
   });
 });

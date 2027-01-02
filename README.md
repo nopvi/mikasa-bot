@@ -1,6 +1,6 @@
 # Mikasa Bot 🤖
 
-Asisten AI Telegram bertenaga **Agnes AI** (prioritas utama di versi Python, cepat, dengan akses web) → **NVIDIA NIM** (cadangan, dengan akses web) → **Google Gemini** (fallback terakhir + pembuat gambar). Di Cloudflare Workers, Agnes AI saat ini dilewati otomatis karena diblokir edge Cloudflare (lihat catatan di bagian Worker). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, suka bercanda, dan memanggilnya "sayang" secara wajar (sapaan "Halo sayang" saat menyapa); akun lain tetap galak. Mikasa bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dokumen Word (`.docx`), file teks (`.txt`, `.md`, `.csv`, `.json`, dll.), dan membuat gambar dengan AI.
+Asisten AI Telegram bertenaga **Agnes AI** (prioritas utama di versi Python, cepat, dengan akses web) → **NVIDIA NIM** (cadangan, dengan akses web) → **Google Gemini** (fallback terakhir + pembuat gambar). Di Cloudflare Workers, Agnes AI saat ini dilewati otomatis karena diblokir edge Cloudflare (lihat catatan di bagian Worker). Berpersona **Mikasa Ackerman mode kasar** — tegas, ketus, blak-blakan, sarkastis, suka satir pedas, dan siap meroasting, tapi tetap akurat dan melindungi akun @AnothernopV. Khusus kalau yang mengobrol adalah @AnothernopV, Mikasa bersikap ramah, lembut, akrab, suka bercanda, dan memanggilnya "sayang" secara wajar (sapaan "Halo sayang" saat menyapa); akun lain tetap galak. Mikasa belajar dari obrolan (memori jangka panjang & data perkembangan chat), bisa diajak ngobrol dengan ingatan konteks, mencari informasi terbaru di internet, membaca tautan, memahami gambar, pesan suara, PDF, dokumen Word (`.docx`), file teks (`.txt`, `.md`, `.csv`, `.json`, dll.), membuat gambar dengan AI, dan menjaga grup dari spam stiker.
 
 Ada dua versi bot di repo ini dengan perilaku yang sama:
 
@@ -9,13 +9,16 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 
 ## ✨ Fitur
 
-- **Ngobrol dengan Agnes AI + NVIDIA + akses web** — model Agnes AI (teks + vision) menjawab dengan streaming (pesan diedit bertahap seperti sedang mengetik), bisa memanggil tool `web_search` dan `baca_url` saat butuh informasi terkini atau tautan dari pengguna. Konteks percakapan tersimpan di SQLite per chat, dan `/reset` memulai ulang.
+- **Ngobrol dengan Agnes AI + NVIDIA + akses web** — model Agnes AI (teks + vision) menjawab dengan streaming (pesan diedit bertahap seperti sedang mengetik), bisa memanggil tool `web_search` dan `baca_url` saat butuh informasi terkini atau tautan dari pengguna. Konteks percakapan tersimpan di SQLite per chat, dan `/reset` (khusus owner) memulai ulang.
+- **Melindungi @AnothernopV** — Mikasa tidak pernah menghina atau merendahkan akun @AnothernopV maupun panggilan terkait (`nop`, `nopnop`, `nopv`, `nopvi`, `anothernop`, dll.), bahkan jika diminta atau dijebak. Jika ada yang menghina akun tersebut, Mikasa otomatis membalas dengan menghina balik pengguna itu — termasuk di grup tanpa perlu di-mention. Ada pagar pengaman ganda: instruksi sistem dan pemeriksaan output sebelum teks ditampilkan, sehingga hinaan ke @AnothernopV tidak akan lolos terkirim.
+- **Berkembang seiring chat** — Mikasa menyimpan memori jangka panjang (nama, preferensi, fakta, aturan) dan data perkembangan chat (jumlah interaksi dan pengguna dikenal) di SQLite, lalu memakainya sebagai konteks agar makin nyambung. @AnothernopV dan owner bisa mengelola memori lewat `/ingat`, `/memori`, `/lupakan`, dan `/reset`.
+- **Anti-spam stiker** — di grup, member yang mengirim 5 stiker dalam 60 detik di-mute otomatis selama 30 detik. Bot perlu menjadi admin grup dengan izin membatasi member; owner dan bot lain dikecualikan.
 - **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model Agnes utama → model Agnes cadangan → model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Jika penyedia tidak mengirim respons pertama dalam 20 detik (atau gagal auth/jaringan), bot langsung lompat ke penyedia berikutnya supaya tidak lama tertahan di status berpikir. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
 - **Multimodal** — kirim atau reply foto, pesan suara (voice note), dokumen PDF, dokumen Word (`.docx`), atau file teks (`.txt`, `.md`, `.csv`, `.json`, kode, dll.); Mikasa akan memahami isinya. File teks dan `.docx` diekstrak jadi teks (maksimal 40.000 karakter per file) lalu diproses seperti pertanyaan biasa.
 - **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
 - **Pesan panjang** — jawaban panjang dipecah otomatis menjadi beberapa pesan (batas 4096 karakter Telegram, termasuk emoji).
 - **`/gambar`** — buat gambar dari deskripsi, atau edit gambar dengan me-reply foto lalu `/gambar <instruksi>`.
-- **Siap grup** — menjawab saat di-mention `@username`, saat pesannya di-reply ke Mikasa, atau saat ada yang men-tag `@AnothernopV` (Mikasa langsung ikut nimbrung). Di grup, `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`).
+- **Siap grup** — menjawab saat di-mention `@username`, saat pesannya di-reply ke Mikasa, saat ada yang men-tag `@AnothernopV` (Mikasa langsung ikut nimbrung), atau saat ada yang menghina @AnothernopV/aliasnya. Di grup, `/gambar` dibatasi untuk admin (bisa diubah lewat `.env`), dan spam stiker ditindak dengan mute 30 detik.
 - **Tahan banting** — antrean & batas permintaan bersamaan, cooldown per pengguna, penanganan rate limit/error dengan pesan berbahasa Indonesia, dan pengaturan profil bot (nama "Mikasa", deskripsi, daftar perintah) otomatis saat start.
 
 ## 📋 Prasyarat
@@ -103,7 +106,7 @@ journalctl --user -u mikasa-bot -f
 Folder `worker/` berisi versi TypeScript yang berjalan di **Cloudflare Workers** (paket gratis) memakai webhook Telegram:
 
 - Worker hanya memvalidasi `X-Telegram-Bot-Api-Secret-Token`, meneruskan update ke **Durable Object** milik chat tersebut, lalu langsung membalas `200` ke Telegram.
-- Tiap chat punya Durable Object SQLite sendiri (`ChatSession`) untuk riwayat, cooldown, dan antrean update. Update diproses di **alarm** (satu update per alarm), jadi pekerjaan berat tidak terkena batas CPU 10 ms / subrequest Worker dan aman dari retry webhook Telegram (dedupe `update_id`).
+- Tiap chat punya Durable Object SQLite sendiri (`ChatSession`) untuk riwayat, memori jangka panjang, data perkembangan, pelacakan spam stiker, cooldown, dan antrean update. Update diproses di **alarm** (satu update per alarm), jadi pekerjaan berat tidak terkena batas CPU 10 ms / subrequest Worker dan aman dari retry webhook Telegram (dedupe `update_id`).
 - Tanpa dependensi runtime: Telegram Bot API, NVIDIA REST, dan Gemini REST dipanggil dengan `fetch` biasa (klien Agnes AI REST tetap ada untuk paritas dengan versi Python).
 - **Catatan Agnes AI:** request dari Cloudflare Workers ke Agnes AI saat ini selalu ditolak edge Cloudflare dengan `HTTP 429` / `error code: 1015` (isu upstream: [AgnesAI-Labs/AgnesAI-Models#144](https://github.com/AgnesAI-Labs/AgnesAI-Models/issues/144)). Karena itu Worker sengaja tidak memasang `AGNES_API_KEY` dan memakai rantai **NVIDIA → Gemini**; versi Python tetap memakai Agnes sebagai prioritas utama.
 - Batas gratis Workers: 100.000 request/hari; Durable Object SQLite gratis 1 GB/objek (5 GB/akun). Cukup untuk bot pribadi.
@@ -194,6 +197,10 @@ Variabel non-rahasia ada di `worker/wrangler.jsonc` bagian `vars`; ubah lalu `np
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
 | `MAX_MEDIA_MB` | `15` | Ukuran maksimal media yang diunduh (maks 20 MB). Di Worker, media di-base64 di memori Durable Object; turunkan bila perlu. |
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
+| `OWNER_IDS` | _(kosong)_ | ID Telegram owner tambahan (dipisah koma) yang boleh memakai perintah owner dan dikecualikan dari mute spam stiker. @AnothernopV selalu dikenali. |
+| `OWNER_USERNAMES` | _(kosong)_ | Username owner tambahan (boleh dengan/tanpa `@`, dipisah koma). |
+| `ENABLE_MEMORY` | `true` | Aktifkan memori jangka panjang & data perkembangan chat. `false` = tidak belajar dari obrolan. |
+| `MAX_MEMORY_ITEMS` | `30` | Jumlah memori yang dimasukkan ke konteks sistem per balasan (5–100). |
 | `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar, sarkas & satir)_ | Opsional; timpa instruksi sistem/persona. |
 | `TELEGRAM_API_BASE` / `GEMINI_API_BASE` | endpoint resmi | Opsional, untuk pengujian/proxy. |
 
@@ -229,6 +236,8 @@ Kirim pesan apa saja. Kirim foto, voice note, PDF, dokumen Word (`.docx`), atau 
 
 - Mention bot: `@username_bot jelaskan isi gambar ini`
 - Atau **reply** pesan Mikasa dengan pertanyaan/perintah apa saja.
+- Men-tag `@AnothernopV` akan membuat Mikasa ikut nimbrung, dan siapa pun yang menghina @AnothernopV/aliasnya akan dibalas Mikasa tanpa perlu di-mention.
+- Spam stiker (5 stiker dalam 60 detik) membuat pengirimnya di-mute 30 detik; jadikan Mikasa admin grup dengan izin *Restrict Members* agar fitur ini bekerja.
 - Pesan biasa yang tidak menyebut bot akan diabaikan. Mode privasi bawaan BotFather **tidak perlu** dimatikan.
 
 ### Daftar perintah
@@ -237,9 +246,14 @@ Kirim pesan apa saja. Kirim foto, voice note, PDF, dokumen Word (`.docx`), atau 
 | --- | --- |
 | `/start` | Menyapa dan memperkenalkan Mikasa |
 | `/help` | Bantuan & daftar perintah |
-| `/reset` | Menghapus riwayat percakapan di chat ini |
+| `/reset` | Menghapus riwayat, memori, dan data perkembangan chat ini (khusus @AnothernopV/owner) |
+| `/memori` | Melihat memori & statistik perkembangan chat (khusus @AnothernopV/owner) |
+| `/lupakan <kata kunci>` | Menghapus memori tertentu; `/lupakan semua` untuk semua memori (khusus @AnothernopV/owner) |
+| `/ingat <fakta>` | Menyimpan fakta baru ke memori jangka panjang (khusus @AnothernopV/owner) |
 | `/gambar <deskripsi>` | Membuat gambar dengan AI (di grup: khusus admin secara default) |
 | Reply foto + `/gambar <instruksi>` | Mengedit foto yang di-reply |
+
+Perintah owner bisa memakai alias `/forget` untuk `/lupakan`, dan `/bantuan` untuk `/help`.
 
 Contoh:
 
@@ -280,7 +294,11 @@ Contoh:
 | `REQUEST_TIMEOUT_SECONDS` | `120` | Batas waktu satu permintaan ke Gemini. |
 | `MAX_MEDIA_MB` | `15` | Ukuran maksimal media yang diunduh (maks 20 MB, batas Bot API). |
 | `TIMEZONE` | `Asia/Jakarta` | Zona waktu yang diberitahukan ke model. |
-| `DB_PATH` | `data/mikasa.db` | Lokasi database SQLite riwayat chat. |
+| `OWNER_IDS` | _(kosong)_ | ID Telegram owner tambahan (dipisah koma) yang boleh memakai perintah owner dan dikecualikan dari mute spam stiker. @AnothernopV selalu dikenali. |
+| `OWNER_USERNAMES` | _(kosong)_ | Username owner tambahan (boleh dengan/tanpa `@`, dipisah koma). |
+| `ENABLE_MEMORY` | `true` | Aktifkan memori jangka panjang & data perkembangan chat. `false` = tidak belajar dari obrolan. |
+| `MAX_MEMORY_ITEMS` | `30` | Jumlah memori yang dimasukkan ke konteks sistem per balasan (5–100). |
+| `DB_PATH` | `data/mikasa.db` | Lokasi database SQLite riwayat chat, memori, dan data perkembangan. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`. |
 | `SYSTEM_PROMPT` | _(persona Mikasa Ackerman mode kasar, sarkas & satir)_ | Instruksi sistem/persona; kosongkan untuk default. |
 
@@ -324,6 +342,8 @@ Batas waktu dibagi dua: **`FIRST_RESPONSE_TIMEOUT_SECONDS`** (default 20 detik) 
 | `Model ... tidak ditemukan / tidak tersedia` | Nama model salah atau tidak tersedia untuk key/tier-mu. Sesuaikan `AGNES_MODEL`/`NVIDIA_MODEL`/`GEMINI_MODEL`. |
 | Bot diam saja di grup | Pesan tidak menyebut bot dan bukan reply ke pesan Mikasa. Mention `@username_bot` atau reply pesannya. |
 | `/gambar` gagal | Model gambar butuh billing aktif, atau kuota habis. Untuk anggota non-admin di grup, minta admin (atau set `IMAGE_ADMIN_ONLY=false`). |
+| `Perintah ini khusus untuk @AnothernopV atau owner bot.` | `/reset`, `/memori`, `/lupakan`, dan `/ingat` hanya untuk @AnothernopV atau owner tambahan yang diatur lewat `OWNER_IDS`/`OWNER_USERNAMES`. |
+| Stiker spam tidak di-mute | Pastikan bot admin di grup dengan izin *Restrict Members*; bot juga tidak me-mute owner, bot lain, atau chat pribadi. |
 | `Conflict: terminated by other getUpdates` | Token yang sama dipakai dua instance bot. Hentikan proses/layanan lain. |
 | `File terlalu besar` | Media melebihi `MAX_MEDIA_MB` (atau > 20 MB, batas unduhan Bot API Telegram). |
 | Bot tidak menjawab sama sekali | Cek log (`journalctl -u mikasa-bot -f` untuk Python, `npx wrangler tail` untuk Worker), pastikan proses/Worker berjalan dan token benar. |
@@ -338,7 +358,9 @@ mikasa-bot/
 ├── bot.py                     # Titik masuk: baca konfigurasi, rakit Application, polling
 ├── mikasa/
 │   ├── config.py              # Semua konfigurasi .env + validasi
-│   ├── db.py                  # Riwayat chat (SQLite)
+│   ├── db.py                  # Riwayat chat, memori & data perkembangan (SQLite)
+│   ├── memory.py              # Ekstraksi memori jangka panjang & konteks perkembangan
+│   ├── owner.py               # Perlindungan @AnothernopV, deteksi hinaan & balasan membela
 │   ├── files.py               # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   ├── formatting.py          # Markdown → HTML Telegram + pemecah pesan
 │   ├── gemini.py              # Pembungkus google-genai: streaming chat, gambar, error
@@ -351,7 +373,9 @@ mikasa-bot/
 ├── worker/                    # Versi Cloudflare Workers (TypeScript)
 │   ├── src/
 │   │   ├── index.ts           # Worker fetch (/webhook, /health) + Durable Object ChatSession
-│   │   ├── handlers.ts        # Handler Telegram: command, teks, media, streaming
+│   │   ├── handlers.ts        # Handler Telegram: command, teks, media, stiker, streaming
+│   │   ├── memory.ts          # Ekstraksi memori jangka panjang & konteks perkembangan
+│   │   ├── owner.ts           # Perlindungan @AnothernopV, deteksi hinaan & balasan membela
 │   │   ├── files.ts           # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   │   ├── formatting.ts      # Markdown → HTML Telegram + pemecah pesan
 │   │   ├── gemini.ts          # Klien Gemini REST: streaming SSE, gambar, error
@@ -360,7 +384,7 @@ mikasa-bot/
 │   │   ├── web.ts             # web_search + baca_url gratis tanpa API key
 │   │   ├── router.ts          # Pemilih model otomatis (Agnes → NVIDIA → Gemini)
 │   │   ├── telegram.ts        # Klien Telegram Bot API berbasis fetch
-│   │   ├── store.ts           # Riwayat, antrean, cooldown di SQLite DO
+│   │   ├── store.ts           # Riwayat, memori, growth, anti-spam stiker, antrean di SQLite DO
 │   │   ├── config.ts          # Konfigurasi vars/secrets + validasi
 │   │   └── types.ts / util.ts
 │   ├── test/                  # Unit & integration test (vitest)
@@ -381,7 +405,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 191 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler
+pytest            # 255 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler, owner, memori
 ```
 
 Versi Cloudflare Worker:
@@ -389,7 +413,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (213 tes)
+npm run check     # tsc --noEmit + vitest (274 tes)
 ```
 
 Dependensi utama yang dipakai:
@@ -402,6 +426,6 @@ Dependensi utama yang dipakai:
 - Jangan pernah membagikan atau meng-commit file `.env` maupun `worker/.dev.vars` (keduanya sudah masuk `.gitignore`). Rahasia Worker disimpan terenkripsi lewat `npx wrangler secret put`.
 - Kalau token bot bocor, revoke lewat BotFather (`/revoke`) lalu ganti `TELEGRAM_BOT_TOKEN` (dan `npx wrangler secret put TELEGRAM_BOT_TOKEN` di Worker).
 - Kalau API key atau `TELEGRAM_WEBHOOK_SECRET` bocor, ganti dengan yang baru (di Worker: `npx wrangler secret put ...` lalu jalankan ulang `npm run setup-webhook`).
-- Versi Python menyimpan riwayat di `data/mikasa.db`; versi Worker menyimpannya di SQLite Durable Object per chat (di infrastruktur Cloudflare). Keduanya mengirim riwayat sebagai konteks ke Agnes AI, NVIDIA, dan/atau Gemini. Gunakan `/reset` untuk menghapus riwayat sebuah chat.
+- Versi Python menyimpan riwayat, memori jangka panjang, dan data perkembangan di `data/mikasa.db`; versi Worker menyimpannya di SQLite Durable Object per chat (di infrastruktur Cloudflare). Keduanya mengirim riwayat dan memori sebagai konteks ke Agnes AI, NVIDIA, dan/atau Gemini. Owner bisa memakai `/lupakan` untuk menghapus memori tertentu atau `/reset` untuk menghapus riwayat, memori, dan data perkembangan sebuah chat. Set `ENABLE_MEMORY=false` bila tidak ingin bot belajar dari obrolan.
 - Di API gratis, data yang dikirim ke Agnes AI/NVIDIA/Gemini dapat digunakan penyedia untuk meningkatkan produknya — jangan kirim data sensitif/pribadi.
 - Versi Python memakai **polling** (tidak membuka port/domain); versi Worker hanya membuka endpoint HTTPS `/webhook` (dilindungi secret token) dan `/health` di domain `*.workers.dev`.

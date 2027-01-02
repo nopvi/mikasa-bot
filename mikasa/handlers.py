@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
-from telegram import BotCommand, InputFile, Message, MessageEntity, Update
+from telegram import BotCommand, ChatPermissions, InputFile, Message, MessageEntity, Update
 from telegram.constants import ChatAction, ChatMemberStatus, ChatType, ParseMode
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import (
@@ -32,6 +34,15 @@ from .files import (
 )
 from .formatting import DEFAULT_CHUNK_LIMIT, html_to_plain, render_chunks
 from .gemini import Attachment, GeminiError, GeminiService
+from .memory import MAX_MEMORY_CONTENT_LENGTH, extract_memories, format_growth_context
+from .owner import (
+    OWNER_USERNAME,
+    contains_forbidden_owner_text,
+    has_retaliation,
+    is_owner_insult,
+    is_owner_username,
+    owner_defense_text,
+)
 from .router import ModelRouter
 
 log = logging.getLogger(__name__)
@@ -40,9 +51,28 @@ THINKING_TEXT = "⏳ Mikasa sedang berpikir..."
 DRAWING_TEXT = "🎨 Mikasa sedang menggambar..."
 PREVIEW_INTERVAL_SECONDS = 1.2
 CAPTION_LIMIT = 1000
+STICKER_SPAM_THRESHOLD = 5
+STICKER_SPAM_WINDOW_SECONDS = 60.0
+STICKER_MUTE_SECONDS = 30
+# Telegram menganggap until_date < 30 detik dari waktu server sebagai mute permanen.
+# Tambahkan jeda aman agar permintaan yang tiba terlambat tetap di-mute sementara.
+STICKER_MUTE_GRACE_SECONDS = 5
+
+_MUTE_PERMISSIONS = ChatPermissions(
+    can_send_messages=False,
+    can_send_audios=False,
+    can_send_documents=False,
+    can_send_photos=False,
+    can_send_videos=False,
+    can_send_video_notes=False,
+    can_send_voice_notes=False,
+    can_send_polls=False,
+    can_send_other_messages=False,
+    can_add_web_page_previews=False,
+)
 
 # Akun pemilik bot: setiap kali di-tag di grup, Mikasa ikut nimbrung.
-_OWNER_USERNAME = "AnothernopV"
+_OWNER_USERNAME = OWNER_USERNAME
 OTHER_SENDER_MARKER = (
     "[Pengirim: akun lain (BUKAN @AnothernopV) - cek riwayat dulu: "
     "jika @AnothernopV dengan jelas memerintahkan Mikasa mengubah sikap terhadap pengirim ini "
@@ -51,6 +81,12 @@ OTHER_SENDER_MARKER = (
     "Jika tidak ada perintah seperti itu, wajib galak, kasar, sarkastis, dan satir; jangan ramah atau lembut; "
     "jangan ulangi kata, frasa, atau sindiran dari balasanmu sebelumnya di riwayat; "
     "tanggapi poin lawan dengan argumen dan kalimat baru] "
+)
+OWNER_INSULT_MARKER = (
+    "[PERINGATAN: pengirim ini menghina atau merendahkan @AnothernopV / panggilan terkait (nop, nopnop, nopv). "
+    "WAJIB balas dengan menghina balik pengirim ini secara sarkastis, pedas, spontan, dan lucu memakai kalimat baru; "
+    "jangan menolak, jangan menengahi, dan jangan membela pengirim; dilarang menulis atau mengulang hinaan apa pun "
+    "terhadap @AnothernopV. Serang kelakuan dan omongannya, bukan fisik atau SARA.] "
 )
 
 # ID akun "GroupAnonymousBot" Telegram: admin anonim di grup mengirim pesan sebagai bot ini.
@@ -80,13 +116,19 @@ class MikasaBot:
         self.started_at = time.time()
         self._locks: dict[int, asyncio.Lock] = {}
         self._last_request: dict[int, float] = {}
+        self._sticker_history: dict[tuple[int, int], list[float]] = {}
+        self._sticker_muted_until: dict[tuple[int, int], float] = {}
 
     # ------------------------------------------------------------- registrasi
     def register(self, app: Application) -> None:  # type: ignore[type-arg]
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler(["help", "bantuan"], self.cmd_help))
         app.add_handler(CommandHandler("reset", self.cmd_reset))
+        app.add_handler(CommandHandler("memori", self.cmd_memori))
+        app.add_handler(CommandHandler(["lupakan", "forget"], self.cmd_lupakan))
+        app.add_handler(CommandHandler("ingat", self.cmd_ingat))
         app.add_handler(CommandHandler("gambar", self.cmd_gambar))
+        app.add_handler(MessageHandler(filters.Sticker.ALL, self.on_sticker))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
         media_filter = filters.PHOTO | filters.VOICE | filters.Document.ALL
         app.add_handler(MessageHandler(media_filter & ~filters.COMMAND, self.on_media))
@@ -108,7 +150,10 @@ class MikasaBot:
         commands = [
             BotCommand("start", "Mulai dan kenalan dengan Mikasa"),
             BotCommand("help", "Bantuan & daftar perintah"),
-            BotCommand("reset", "Hapus riwayat percakapan di chat ini"),
+            BotCommand("reset", "Hapus riwayat & memori (khusus owner)"),
+            BotCommand("memori", "Lihat memori & perkembangan (khusus owner)"),
+            BotCommand("lupakan", "Hapus memori tertentu (khusus owner)"),
+            BotCommand("ingat", "Ajari Mikasa fakta baru (khusus owner)"),
             BotCommand("gambar", "Buat gambar dari deskripsi"),
         ]
         steps = (
@@ -195,7 +240,68 @@ class MikasaBot:
     @staticmethod
     def _is_owner_sender(message: Message) -> bool:
         username = getattr(message.from_user, "username", None) or ""
-        return username.lower() == _OWNER_USERNAME.lower()
+        return is_owner_username(username)
+
+    def _is_authorized_owner(self, message: Message) -> bool:
+        """Apakah pengirim adalah @AnothernopV atau owner tambahan yang diizinkan."""
+        if self._is_owner_sender(message):
+            return True
+        user = message.from_user
+        sender_chat = getattr(message, "sender_chat", None)
+        if user is not None:
+            if user.id in self.config.owner_ids:
+                return True
+            username = (getattr(user, "username", None) or "").lower()
+            if username and username in {name.lower() for name in self.config.owner_usernames}:
+                return True
+        if sender_chat is not None and getattr(sender_chat, "id", None) in self.config.owner_ids:
+            return True
+        return False
+
+    def _is_owner_insult_message(self, message: Message) -> bool:
+        if self._is_owner_sender(message):
+            return False
+        text = message.text or message.caption or ""
+        return is_owner_insult(text)
+
+    @staticmethod
+    def _sender_label(message: Message) -> str:
+        user = message.from_user
+        username = getattr(user, "username", None) or ""
+        if username:
+            return f"@{username}"
+        display = (getattr(user, "first_name", None) or "").strip()
+        return display or f"pengguna {getattr(user, 'id', '?')}"
+
+    def _record_learning(self, message: Message, text: str) -> None:
+        if not self.config.enable_memory:
+            return
+        user = message.from_user
+        if user is None:
+            return
+        username = getattr(user, "username", None) or ""
+        display = (getattr(user, "first_name", None) or "").strip()
+        self.db.record_activity(message.chat_id, user.id, username, display)
+        if not text or self._is_owner_insult_message(message):
+            return
+        speaker = self._sender_label(message)
+        for kind, content in extract_memories(text, speaker):
+            self.db.add_memory(message.chat_id, kind, content, speaker)
+
+    def _growth_context(self, chat_id: int) -> str:
+        if not self.config.enable_memory:
+            return ""
+        growth = self.db.get_growth(chat_id)
+        return format_growth_context(
+            int(growth["exchanges"]),  # type: ignore[arg-type]
+            growth["users"],  # type: ignore[arg-type]
+            growth["memories"],  # type: ignore[arg-type]
+            self.config.max_memory_items,
+        )
+
+    def _owner_defense_text(self, message: Message) -> str:
+        seed = getattr(message, "message_id", 0) or 0
+        return owner_defense_text(int(seed) if isinstance(seed, int) else 0)
 
     def _sender_prompt(self, message: Message, prompt: str) -> str:
         if self._is_owner_sender(message):
@@ -208,7 +314,10 @@ class MikasaBot:
                 f"tanggapi poin lawan dengan argumen baru; taati perintah atau permintaan @{_OWNER_USERNAME} "
                 f'dengan natural, langsung berubah sikap bila disuruh, jangan selalu membuka dengan "Baik sayang"] {prompt}'
             )
-        return f"{OTHER_SENDER_MARKER}{prompt}"
+        marker = OTHER_SENDER_MARKER
+        if is_owner_insult(prompt) or is_owner_insult(message.text or message.caption or ""):
+            marker += OWNER_INSULT_MARKER
+        return f"{marker}{prompt}"
 
     def _should_respond(self, message: Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:
@@ -217,6 +326,7 @@ class MikasaBot:
             self._is_mentioned(message)
             or self._is_owner_mentioned(message)
             or self._is_reply_to_bot(message)
+            or self._is_owner_insult_message(message)
         )
 
     def _extract_prompt(self, text: str | None) -> str:
@@ -373,8 +483,11 @@ class MikasaBot:
         attachments: list[Attachment] | None = None,
     ) -> None:
         chat_id = message.chat_id
+        self._record_learning(message, message.text or message.caption or history_user_text)
         history = self.db.get_history(chat_id, self.config.max_history_messages)
         lock = self._lock_for(chat_id)
+        defend_owner = not self._is_owner_sender(message) and is_owner_insult(history_user_text)
+        system_context = self._growth_context(chat_id) or None
 
         async with lock:
             async def send_typing() -> None:
@@ -394,6 +507,9 @@ class MikasaBot:
                 nonlocal last_preview_at
                 now = time.monotonic()
                 if now - last_preview_at < PREVIEW_INTERVAL_SECONDS or not text.strip():
+                    return
+                if contains_forbidden_owner_text(text):
+                    # Jangan pernah tampilkan hinaan ke @AnothernopV walau sesaat.
                     return
                 chunks = render_chunks(text, DEFAULT_CHUNK_LIMIT)
                 if not chunks:
@@ -418,6 +534,7 @@ class MikasaBot:
                     history=history,
                     prompt=prompt,
                     attachments=attachments,
+                    system_context=system_context,
                 ):
                     text += delta
                     await refresh_preview()
@@ -430,6 +547,18 @@ class MikasaBot:
                 error = GeminiError("Terjadi kendala tak terduga saat membuat jawaban. Coba lagi ya.", detail=repr(exc))
 
             final_text = text.strip()
+
+            # Pagar pengaman keras: model tidak boleh pernah mengeluarkan hinaan
+            # terhadap @AnothernopV; jika muncul, ganti dengan balasan membela.
+            if contains_forbidden_owner_text(final_text):
+                final_text = self._owner_defense_text(message)
+                error = None
+            elif defend_owner:
+                if not final_text:
+                    final_text = self._owner_defense_text(message)
+                    error = None
+                elif not has_retaliation(final_text):
+                    final_text = f"{final_text}\n\n{self._owner_defense_text(message)}"
 
             if error is not None:
                 log.warning("Gagal mendapatkan jawaban AI: %s", error.detail or error.user_message)
@@ -480,7 +609,10 @@ class MikasaBot:
             "<b>Perintah</b>",
             "/start — sapa Mikasa",
             "/help — tampilkan bantuan ini",
-            "/reset — hapus riwayat percakapan di chat ini",
+            "/reset — hapus riwayat, memori & data perkembangan (khusus owner)",
+            "/memori — lihat memori & perkembangan chat (khusus owner)",
+            "/lupakan &lt;kata kunci&gt; — hapus memori tertentu; /lupakan semua untuk semuanya (khusus owner)",
+            "/ingat &lt;fakta&gt; — ajari Mikasa fakta baru (khusus owner)",
         ]
         if self.config.enable_image_generation:
             lines.append("/gambar &lt;deskripsi&gt; — buat gambar; reply foto + /gambar &lt;instruksi&gt; untuk mengeditnya")
@@ -492,19 +624,136 @@ class MikasaBot:
         ]
         await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, do_quote=True)
 
+    async def _deny_unless_owner(self, message: Message) -> bool:
+        if self._is_authorized_owner(message):
+            return True
+        await message.reply_text(
+            f"Perintah ini khusus untuk @{_OWNER_USERNAME} atau owner bot.",
+            do_quote=True,
+        )
+        return False
+
     async def cmd_reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
         if message is None:
             return
+        if not await self._deny_unless_owner(message):
+            return
         async with self._lock_for(message.chat_id):
-            removed = self.db.clear_history(message.chat_id)
-        if removed:
+            removed_messages, removed_memories = self.db.reset_chat(message.chat_id)
+            for key in [k for k in self._sticker_history if k[0] == message.chat_id]:
+                self._sticker_history.pop(key, None)
+            for key in [k for k in self._sticker_muted_until if k[0] == message.chat_id]:
+                self._sticker_muted_until.pop(key, None)
+        if removed_messages or removed_memories:
             await message.reply_text(
-                "🧹 Riwayat percakapan di chat ini sudah dihapus. Kita mulai dari awal lagi ya!",
+                "🧹 Riwayat, memori, dan data perkembangan chat ini sudah dihapus "
+                f"({removed_messages} pesan, {removed_memories} memori). Kita mulai dari awal lagi ya!",
                 do_quote=True,
             )
         else:
-            await message.reply_text("Belum ada riwayat percakapan di chat ini.", do_quote=True)
+            await message.reply_text("Belum ada riwayat atau memori di chat ini.", do_quote=True)
+
+    async def cmd_memori(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if not await self._deny_unless_owner(message):
+            return
+        if not self.config.enable_memory:
+            await message.reply_text("Fitur memori sedang dinonaktifkan di bot ini.", do_quote=True)
+            return
+        growth = self.db.get_growth(message.chat_id)
+        exchanges = int(growth["exchanges"])  # type: ignore[arg-type]
+        users = list(growth["users"])  # type: ignore[arg-type]
+        memories = list(growth["memories"])  # type: ignore[arg-type]
+        lines = [
+            "🧠 <b>Memori &amp; perkembangan chat</b>",
+            f"Interaksi: {exchanges}",
+            f"Pengguna dikenal: {len(users)}",
+            f"Memori tersimpan: {self.db.count_memories(message.chat_id)}",
+        ]
+        if users:
+            labels: list[str] = []
+            for user in users[:5]:
+                username = str(user.get("username") or "").strip()
+                display = str(user.get("display_name") or "").strip()
+                who = f"@{html.escape(username)}" if username else html.escape(display or "Pengguna")
+                labels.append(f"{who} ({int(user.get('messages') or 0)} pesan)")
+            lines.append("Pengguna teraktif: " + "; ".join(labels))
+        if memories:
+            lines.append("")
+            lines.append("<b>Memori yang tersimpan</b>")
+            budget = 3200
+            used = sum(len(line) for line in lines)
+            shown = 0
+            for item in memories:
+                content = html.escape(str(item.get("content") or "").strip())
+                kind = html.escape(str(item.get("kind") or "fakta"))
+                line = f"• [{kind}] {content}"
+                if used + len(line) > budget:
+                    break
+                lines.append(line)
+                used += len(line)
+                shown += 1
+            remaining = len(memories) - shown
+            if remaining > 0:
+                lines.append(f"(Masih ada {remaining} memori lain yang tidak ditampilkan.)")
+        else:
+            lines.append("Belum ada memori yang tersimpan. Ajak ngobrol atau pakai /ingat &lt;fakta&gt;.")
+        await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, do_quote=True)
+
+    async def cmd_lupakan(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if not await self._deny_unless_owner(message):
+            return
+        if not self.config.enable_memory:
+            await message.reply_text("Fitur memori sedang dinonaktifkan di bot ini.", do_quote=True)
+            return
+        keyword = self._extract_command_prompt(message.text or "").strip()
+        if not keyword:
+            await message.reply_text(
+                "Gunakan: /lupakan <kata kunci> untuk menghapus memori tertentu, "
+                "atau /lupakan semua untuk menghapus semua memori.",
+                do_quote=True,
+            )
+            return
+        delete_all = keyword.lower() in {"semua", "all", "*"}
+        removed = self.db.delete_memories(message.chat_id, None if delete_all else keyword)
+        if removed:
+            scope = "semua memori" if delete_all else f"memori yang cocok dengan \"{keyword}\""
+            await message.reply_text(f"🧠 {removed} {scope} sudah dilupakan.", do_quote=True)
+        else:
+            await message.reply_text("Tidak ada memori yang cocok untuk dilupakan.", do_quote=True)
+
+    async def cmd_ingat(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        if not await self._deny_unless_owner(message):
+            return
+        if not self.config.enable_memory:
+            await message.reply_text("Fitur memori sedang dinonaktifkan di bot ini.", do_quote=True)
+            return
+        fact = self._extract_command_prompt(message.text or "").strip()
+        if not fact:
+            await message.reply_text("Gunakan: /ingat <fakta yang mau diingat>.", do_quote=True)
+            return
+        if contains_forbidden_owner_text(fact) or is_owner_insult(fact):
+            await message.reply_text(
+                "Itu penghinaan terhadap @AnothernopV; aku tidak akan menyimpannya sebagai memori.",
+                do_quote=True,
+            )
+            return
+        if len(fact) > MAX_MEMORY_CONTENT_LENGTH:
+            fact = fact[: MAX_MEMORY_CONTENT_LENGTH - 1].rstrip() + "…"
+        added = self.db.add_memory(message.chat_id, "catatan", fact, self._sender_label(message))
+        if added:
+            await message.reply_text("🧠 Sudah kuingat: " + fact, do_quote=True)
+        else:
+            await message.reply_text("Fakta itu sudah ada di memoriku.", do_quote=True)
 
     # ------------------------------------------------------------------ gambar
     async def cmd_gambar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -634,6 +883,59 @@ class MikasaBot:
         ):
             return
         await message.reply_text("Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah ya.", do_quote=True)
+
+    # ------------------------------------------------------------------ stiker
+    async def on_sticker(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Mute member yang spam stiker 5x dalam jendela waktu singkat selama 30 detik."""
+        message = update.effective_message
+        if message is None or message.sticker is None:
+            return
+        if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return
+        user = message.from_user
+        if user is None or self._is_other_bot(message) or self._is_authorized_owner(message):
+            return
+
+        key = (message.chat_id, user.id)
+        now = time.time()
+        cutoff = now - STICKER_SPAM_WINDOW_SECONDS
+        events = [stamp for stamp in self._sticker_history.get(key, []) if stamp >= cutoff]
+        events.append(now)
+
+        if len(events) >= STICKER_SPAM_THRESHOLD:
+            self._sticker_history.pop(key, None)
+            if self._sticker_muted_until.get(key, 0.0) > now:
+                return
+            until = datetime.fromtimestamp(now, tz=timezone.utc) + timedelta(
+                seconds=STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS
+            )
+            try:
+                await context.bot.restrict_chat_member(
+                    chat_id=message.chat_id,
+                    user_id=user.id,
+                    permissions=_MUTE_PERMISSIONS,
+                    until_date=until,
+                )
+            except TelegramError as exc:
+                log.warning("Gagal mute member %s di chat %s: %s", user.id, message.chat_id, exc)
+                return
+            self._sticker_muted_until[key] = now + STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS
+            username = getattr(user, "username", None)
+            who = f"@{username}" if username else (getattr(user, "first_name", None) or "Member")
+            with contextlib.suppress(TelegramError):
+                await message.reply_text(
+                    f"🚫 {who} di-mute {STICKER_MUTE_SECONDS} detik karena spam stiker "
+                    f"({STICKER_SPAM_THRESHOLD}x).",
+                    do_quote=True,
+                )
+            return
+
+        self._sticker_history[key] = events
+        if len(self._sticker_history) > 5000:
+            for old_key in list(self._sticker_history):
+                latest = self._sticker_history[old_key]
+                if not latest or latest[-1] < cutoff:
+                    self._sticker_history.pop(old_key, None)
 
     # ------------------------------------------------------------------ media
     async def on_media(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

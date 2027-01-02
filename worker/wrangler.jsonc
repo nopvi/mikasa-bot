@@ -33,7 +33,12 @@
     "COOLDOWN_SECONDS": "1.5",
     "REQUEST_TIMEOUT_SECONDS": "120",
     "MAX_MEDIA_MB": "15",
-    "TIMEZONE": "Asia/Jakarta"
+    "TIMEZONE": "Asia/Jakarta",
+    "ENABLE_MEMORY": "true",
+    "MAX_MEMORY_ITEMS": "30"
+    // Opsional: owner tambahan selain @AnothernopV.
+    // "OWNER_IDS": "123456789",
+    // "OWNER_USERNAMES": "nama_owner_lain"
   },
   "durable_objects": {
     "bindings": [

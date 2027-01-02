@@ -383,3 +383,20 @@ async def test_aclose_closes_client(tmp_path):
     service, client = make_service(tmp_path, models)
     await service.aclose()
     assert client.aio.closed is True
+
+
+async def test_stream_reply_injects_system_context(tmp_path):
+    models = FakeModels(stream_chunks=[make_chunk("Oke")])
+    service, _ = make_service(tmp_path, models)
+    result = await collect(
+        service.stream_reply(
+            model="m",
+            history=[],
+            prompt="Tes",
+            system_context="MEMORI: @budi suka kopi",
+        )
+    )
+    assert result == "Oke"
+    instruction = models.calls[0]["config"].system_instruction
+    assert "MEMORI: @budi suka kopi" in instruction
+    assert "Asia/Jakarta" in instruction

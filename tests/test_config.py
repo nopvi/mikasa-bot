@@ -97,6 +97,10 @@ def test_minimal_config_defaults():
     assert config.cooldown_seconds == 1.5
     assert config.request_timeout_seconds == 120.0
     assert config.max_media_mb == 15
+    assert config.owner_ids == ()
+    assert config.owner_usernames == ()
+    assert config.enable_memory is True
+    assert config.max_memory_items == 30
     assert config.db_path == BASE_DIR / "data" / "mikasa.db"
     assert config.log_level == "INFO"
 
@@ -152,6 +156,10 @@ def test_custom_values_parsed():
             COOLDOWN_SECONDS="0",
             REQUEST_TIMEOUT_SECONDS="45",
             MAX_MEDIA_MB="8",
+            OWNER_IDS="42, 43,42",
+            OWNER_USERNAMES="@bos, @Bos, admin",
+            ENABLE_MEMORY="false",
+            MAX_MEMORY_ITEMS="50",
             DB_PATH="~/mikasa-test.db",
             LOG_LEVEL="debug",
         )
@@ -183,6 +191,10 @@ def test_custom_values_parsed():
     assert config.cooldown_seconds == 0.0
     assert config.request_timeout_seconds == 45.0
     assert config.max_media_mb == 8
+    assert config.owner_ids == (42, 43)
+    assert config.owner_usernames == ("bos", "admin")
+    assert config.enable_memory is False
+    assert config.max_memory_items == 50
     assert config.db_path == Path("~/mikasa-test.db").expanduser()
     assert config.log_level == "DEBUG"
 
@@ -212,6 +224,10 @@ def test_relative_db_path_resolved_against_base_dir():
         ("FIRST_RESPONSE_TIMEOUT_SECONDS", "1", "minimal 5"),
         ("AGNES_ENABLE_THINKING", "mungkin", "true/false"),
         ("ENABLE_WEB_SEARCH", "mungkin", "true/false"),
+        ("OWNER_IDS", "abc", "OWNER_IDS"),
+        ("ENABLE_MEMORY", "mungkin", "true/false"),
+        ("MAX_MEMORY_ITEMS", "1", "minimal 5"),
+        ("MAX_MEMORY_ITEMS", "500", "maksimal 100"),
     ],
 )
 def test_invalid_values_raise_config_error(key, value, fragment):

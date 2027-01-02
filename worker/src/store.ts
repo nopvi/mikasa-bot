@@ -6,10 +6,32 @@
 // maupun SqlStorage milik Cloudflare.
 
 export const MAX_STORED_MESSAGES_PER_CHAT = 200;
+export const MAX_MEMORIES_PER_CHAT = 60;
 export const SEEN_UPDATES_TTL_SECONDS = 2 * 24 * 60 * 60;
 
 export type ChatRole = "user" | "model";
 export type HistoryEntry = [ChatRole, string];
+
+export interface MemoryRecord {
+  id: number;
+  kind: string;
+  content: string;
+  source: string;
+  created_at: number;
+}
+
+export interface GrowthUserRecord {
+  user_id: number;
+  username: string;
+  display_name: string;
+  messages: number;
+}
+
+export interface GrowthData {
+  exchanges: number;
+  users: GrowthUserRecord[];
+  memories: MemoryRecord[];
+}
 
 export interface SqlCursorLike {
   toArray(): unknown[];
@@ -62,6 +84,46 @@ export class ChatStore {
       `CREATE TABLE IF NOT EXISTS cooldowns (
         user_id INTEGER PRIMARY KEY,
         last_ms INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL DEFAULT 'fakta',
+        content TEXT NOT NULL UNIQUE,
+        source TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS chat_growth (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        exchanges INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS chat_users (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL DEFAULT '',
+        display_name TEXT NOT NULL DEFAULT '',
+        messages INTEGER NOT NULL DEFAULT 1,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS sticker_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        ts INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS sticker_mutes (
+        user_id INTEGER PRIMARY KEY,
+        muted_until INTEGER NOT NULL
       )`,
     );
   }
@@ -118,6 +180,170 @@ export class ChatStore {
   countMessages(): number {
     const rows = this.rows<{ total: number | bigint }>("SELECT COUNT(*) AS total FROM messages");
     return Number(rows[0]?.total ?? 0);
+  }
+
+  // --------------------------------------------------- memori & perkembangan
+  recordActivity(
+    userId: number,
+    username: string = "",
+    displayName: string = "",
+    nowMs: number = Date.now(),
+  ): void {
+    // Catat satu interaksi pengguna agar bot "berkembang" seiring obrolan.
+    this.sql.exec(
+      `INSERT INTO chat_growth (id, exchanges, created_at, updated_at)
+       VALUES (1, 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         exchanges = chat_growth.exchanges + 1,
+         updated_at = excluded.updated_at`,
+      nowMs,
+      nowMs,
+    );
+    this.sql.exec(
+      `INSERT INTO chat_users (user_id, username, display_name, messages, first_seen, last_seen)
+       VALUES (?, ?, ?, 1, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         username = excluded.username,
+         display_name = excluded.display_name,
+         messages = chat_users.messages + 1,
+         last_seen = excluded.last_seen`,
+      userId,
+      username,
+      displayName,
+      nowMs,
+      nowMs,
+    );
+  }
+
+  addMemory(kind: string, content: string, source: string = "", nowMs: number = Date.now()): boolean {
+    const cleaned = content.trim();
+    if (!cleaned) return false;
+    const existing = this.rows<{ id: number }>("SELECT id FROM memories WHERE content = ?", cleaned);
+    if (existing.length) return false;
+    this.sql.exec(
+      "INSERT OR IGNORE INTO memories (kind, content, source, created_at) VALUES (?, ?, ?, ?)",
+      kind,
+      cleaned,
+      source,
+      nowMs,
+    );
+    this.sql.exec(
+      `DELETE FROM memories WHERE id NOT IN (
+        SELECT id FROM memories ORDER BY id DESC LIMIT ?
+      )`,
+      MAX_MEMORIES_PER_CHAT,
+    );
+    return true;
+  }
+
+  listMemories(limit = 100): MemoryRecord[] {
+    if (limit <= 0) return [];
+    const rows = this.rows<{
+      id: number | bigint;
+      kind: string;
+      content: string;
+      source: string;
+      created_at: number | bigint;
+    }>(
+      "SELECT id, kind, content, source, created_at FROM memories ORDER BY id DESC LIMIT ?",
+      limit,
+    );
+    return rows.map((row) => ({
+      id: Number(row.id),
+      kind: String(row.kind),
+      content: String(row.content),
+      source: String(row.source),
+      created_at: Number(row.created_at),
+    }));
+  }
+
+  countMemories(): number {
+    const rows = this.rows<{ total: number | bigint }>("SELECT COUNT(*) AS total FROM memories");
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  deleteMemories(keyword?: string): number {
+    const before = this.countMemories();
+    if (before === 0) return 0;
+    const cleaned = (keyword ?? "").trim().toLowerCase();
+    if (cleaned) {
+      this.sql.exec("DELETE FROM memories WHERE lower(content) LIKE ?", `%${cleaned}%`);
+    } else {
+      this.sql.exec("DELETE FROM memories");
+    }
+    return before - this.countMemories();
+  }
+
+  getGrowth(): GrowthData {
+    const growthRows = this.rows<{ exchanges: number | bigint }>(
+      "SELECT exchanges FROM chat_growth WHERE id = 1",
+    );
+    const userRows = this.rows<{
+      user_id: number | bigint;
+      username: string | null;
+      display_name: string | null;
+      messages: number | bigint;
+    }>(
+      `SELECT user_id, username, display_name, messages FROM chat_users
+       ORDER BY messages DESC, last_seen DESC LIMIT 20`,
+    );
+    return {
+      exchanges: Number(growthRows[0]?.exchanges ?? 0),
+      users: userRows.map((row) => ({
+        user_id: Number(row.user_id),
+        username: String(row.username ?? ""),
+        display_name: String(row.display_name ?? ""),
+        messages: Number(row.messages ?? 0),
+      })),
+      memories: this.listMemories(MAX_MEMORIES_PER_CHAT),
+    };
+  }
+
+  resetChat(): { messages: number; memories: number } {
+    const messages = this.countMessages();
+    const memories = this.countMemories();
+    this.sql.exec("DELETE FROM messages");
+    this.sql.exec("DELETE FROM memories");
+    this.sql.exec("DELETE FROM chat_growth");
+    this.sql.exec("DELETE FROM chat_users");
+    this.sql.exec("DELETE FROM sticker_events");
+    this.sql.exec("DELETE FROM sticker_mutes");
+    return { messages, memories };
+  }
+
+  // ------------------------------------------------------------- anti-spam stiker
+  addStickerEvent(userId: number, nowMs: number, windowMs: number): number {
+    const cutoff = nowMs - windowMs;
+    this.sql.exec("DELETE FROM sticker_events WHERE ts < ?", cutoff);
+    this.sql.exec("INSERT INTO sticker_events (user_id, ts) VALUES (?, ?)", userId, nowMs);
+    const rows = this.rows<{ total: number | bigint }>(
+      "SELECT COUNT(*) AS total FROM sticker_events WHERE user_id = ? AND ts >= ?",
+      userId,
+      cutoff,
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  clearStickerEvents(userId: number): void {
+    this.sql.exec("DELETE FROM sticker_events WHERE user_id = ?", userId);
+  }
+
+  getStickerMutedUntil(userId: number): number | null {
+    const rows = this.rows<{ muted_until: number | bigint }>(
+      "SELECT muted_until FROM sticker_mutes WHERE user_id = ?",
+      userId,
+    );
+    if (!rows.length) return null;
+    return Number(rows[0].muted_until);
+  }
+
+  setStickerMutedUntil(userId: number, untilMs: number): void {
+    this.sql.exec(
+      `INSERT INTO sticker_mutes (user_id, muted_until) VALUES (?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET muted_until = excluded.muted_until`,
+      userId,
+      untilMs,
+    );
   }
 
   // -------------------------------------------------------------- pengaturan

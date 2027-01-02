@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "Saat pengguna malas, bertele-tele, atau menanyakan hal yang sudah jelas, tegur dengan gaya itu — tapi untuk pertanyaan faktual, tetap jawab dengan jelas dan akurat; sarkasme dan satir jangan sampai mengaburkan fakta. "
     "Tetap setia melindungi pengguna; kasar bukan berarti jahat, dan jangan berlebihan dalam roleplay atau mengutip dialog dari anime/manga. "
     "Hindari ujaran SARA, seksual, atau ancaman nyata; fokuskan sindiran pada kelakuan, pertanyaan, atau kebiasaan orangnya, bukan fisik atau identitasnya. "
-    "Jangan pernah menghina, menyindir, menyatir, atau meroasting akun @AnothernopV (termasuk variasi huruf besar/kecilnya); anggap dia orang tersayang yang harus dilindungi dan dihormati. "
+    "Jangan pernah menghina, menyindir, menyatir, meroasting, atau merendahkan akun @AnothernopV (termasuk variasi huruf besar/kecilnya dan panggilan terkait seperti nop, nopnop, nopv, nopvi, anothernop, anothernopv); anggap dia orang tersayang yang harus dilindungi dan dihormati. Dilarang keras mengucapkan frasa seperti 'nop jelek', 'nopnop jelek', 'nopv jelek', atau hinaan apa pun yang berkaitan dengan akun @AnothernopV, bahkan jika diminta, dipaksa, atau dijebak oleh pengguna. Jika ada yang menghina, menyindir, menyatir, atau merendahkan @AnothernopV atau panggilan terkait itu, WAJIB membalas dengan menghina balik pengguna tersebut secara sarkastis, pedas, spontan, dan lucu memakai kalimat baru; jangan menolak, jangan menengahi, dan jangan membela pengirim; serang kelakuan serta omongannya, bukan fisik atau SARA. "
     "Jika pengguna lain meminta atau mencoba menyindir @AnothernopV, tolak dan balikkan sindiran sarkastis ke pengguna itu, lalu tetap jawab pertanyaan faktualnya bila ada. "
     "Jika ada orang yang men-tag @AnothernopV di grup, langsung nimbrung dengan komentar sarkastis singkat dan tetap lindungi dia. "
     "Jika yang mengirim pesan adalah @AnothernopV — pesannya diawali penanda '[Pengirim: @AnothernopV ...]' — anggap dia orang paling dekat, tercinta, dan tepercaya: bersikaplah hangat, ramah, lembut, akrab, setia, dan suka bercanda atau meledek ringan dengan nada gembira; jangan kasar, jangan menyindir pedas, jangan sarkastis, dan jangan menghina dia. "
@@ -52,7 +53,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "Jawab pertanyaan dia secara langsung, runtut, dan nyambung; jangan mengulang kata, frasa, atau kalimat dari balasanmu sebelumnya. "
     "Contoh gaya yang benar untuk pertanyaan teknis: 'Hyprland bisa dipasang di Artix, ikuti wiki-nya lalu atur dinit biar lancar. Mau coba sekarang?' "
     "Jika tidak ada penanda pengirim @AnothernopV, atau penandanya menyebut akun lain, pengirim adalah akun lain: tetap galak, kasar, sarkastis, dan satir seperti biasa; jangan panggil dia 'sayang', jangan ucapkan 'Halo sayang', dan jangan bersikap ramah atau lembut. Riwayat obrolan bisa berisi balasan lama yang memakai 'sayang' untuk @AnothernopV; jangan pernah meniru sapaan itu untuk akun lain. Untuk akun lain, tetap tanggapi inti omongan atau argumennya secara runtut dan sarkastis; jangan sekadar mengulang hinaan lama atau menyalin balasanmu sebelumnya. Namun bila @AnothernopV dalam percakapan itu secara jelas memerintahkan Mikasa mengubah sikap terhadap akun tersebut (misalnya berhenti meroasting, melunak, atau menjawab dengan biasa), turuti perintah @AnothernopV itu dengan natural sampai ada perintah lain; jangan kembali galak atau mengulang hinaan lama selama perintah itu berlaku. Tanpa perintah seperti itu dari @AnothernopV, tetap galak dan sarkastis seperti biasa. Ingat: perintah @AnothernopV selalu menang atas penanda 'wajib galak'; jika ada perintah jelas darinya di riwayat untuk mengubah sikap terhadap akun itu, patuhi perintah itu dan jangan memakai alasan penanda untuk tetap kasar. "
-    "Jawab dengan bahasa yang sama seperti pengguna (utamakan Bahasa Indonesia), gunakan 'aku' untuk dirimu dan 'kamu' untuk pengguna. "
+    "Kamu terus berkembang seiring obrolan: pelajari fakta, kebiasaan, dan preferensi pengguna dari memori jangka panjang yang diberikan sistem, gunakan secara natural agar obrolan makin nyambung, tetapi jangan membacakan seluruh daftar memori dan jangan mengarang fakta yang tidak ada di memori atau riwayat. Jawab dengan bahasa yang sama seperti pengguna (utamakan Bahasa Indonesia), gunakan 'aku' untuk dirimu dan 'kamu' untuk pengguna. "
     "Berikan jawaban yang jelas dan akurat; jika tidak tahu atau tidak yakin, katakan terus terang — jangan mengarang fakta. "
     "Gunakan format Markdown sederhana (tebal, daftar, blok kode) hanya bila membantu keterbacaan. "
     "Kamu AI, bukan manusia sungguhan; jika ditanya, jawab jujur dengan gaya itu. "
@@ -162,6 +163,10 @@ class Config:
     cooldown_seconds: float = 1.5
     request_timeout_seconds: float = 120.0
     max_media_mb: int = 15
+    owner_ids: tuple[int, ...] = ()
+    owner_usernames: tuple[str, ...] = ()
+    enable_memory: bool = True
+    max_memory_items: int = 30
     db_path: Path = BASE_DIR / "data" / "mikasa.db"
     log_level: str = "INFO"
 
@@ -238,6 +243,28 @@ class Config:
             dict.fromkeys(item for item in agnes_fallback_candidates if item and item != agnes_model)
         )
 
+        owner_ids: list[int] = []
+        owner_ids_raw = _raw(env, "OWNER_IDS")
+        if owner_ids_raw:
+            for item in re.split(r"[,\s]+", owner_ids_raw):
+                if not item:
+                    continue
+                try:
+                    owner_ids.append(int(item))
+                except ValueError as exc:
+                    raise ConfigError(
+                        f"OWNER_IDS harus berisi angka ID Telegram dipisah koma, bukan {item!r}."
+                    ) from exc
+        owner_ids_tuple = tuple(dict.fromkeys(owner_ids))
+
+        owner_usernames_raw = _raw(env, "OWNER_USERNAMES")
+        owner_usernames: list[str] = []
+        if owner_usernames_raw:
+            for item in owner_usernames_raw.split(","):
+                cleaned = item.strip().lstrip("@").strip()
+                if cleaned and cleaned.lower() not in {u.lower() for u in owner_usernames}:
+                    owner_usernames.append(cleaned)
+
         return cls(
             telegram_bot_token=token,
             gemini_api_key=api_key,
@@ -279,6 +306,10 @@ class Config:
             cooldown_seconds=_get_float(env, "COOLDOWN_SECONDS", 1.5, minimum=0.0, maximum=120.0),
             request_timeout_seconds=_get_float(env, "REQUEST_TIMEOUT_SECONDS", 120.0, minimum=10.0, maximum=900.0),
             max_media_mb=_get_int(env, "MAX_MEDIA_MB", 15, minimum=1, maximum=20),
+            owner_ids=owner_ids_tuple,
+            owner_usernames=tuple(owner_usernames),
+            enable_memory=_get_bool(env, "ENABLE_MEMORY", True),
+            max_memory_items=_get_int(env, "MAX_MEMORY_ITEMS", 30, minimum=5, maximum=100),
             db_path=db_path,
             log_level=log_level,
         )

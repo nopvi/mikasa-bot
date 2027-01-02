@@ -71,6 +71,7 @@ describe("NvidiaClient.streamReply", () => {
           ["user", "   "],
         ],
         prompt: "Apa kabar?",
+        systemContext: "MEMORI: @budi suka kopi",
       }),
     );
 
@@ -87,6 +88,7 @@ describe("NvidiaClient.streamReply", () => {
     expect(calls[0].body.messages[0].role).toBe("system");
     expect(calls[0].body.messages[0].content).toContain("Mikasa Ackerman");
     expect(calls[0].body.messages[0].content).toContain("web_search");
+    expect(calls[0].body.messages[0].content).toContain("MEMORI: @budi suka kopi");
     expect(calls[0].body.messages.slice(1)).toEqual([
       { role: "user", content: "Halo" },
       { role: "user", content: "Apa kabar?" },

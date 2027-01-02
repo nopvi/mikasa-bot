@@ -6,10 +6,14 @@ import {
   DRAWING_TEXT,
   MAX_PREVIEW_CALLS,
   OTHER_SENDER_MARKER,
+  OWNER_INSULT_MARKER,
+  STICKER_MUTE_GRACE_SECONDS,
+  STICKER_MUTE_SECONDS,
   THINKING_TEXT,
   UserError,
   parseCommand,
 } from "../src/handlers";
+import { TelegramApiError } from "../src/telegram";
 import { base64ToBytes } from "../src/util";
 import { SAMPLE_DOCX_BASE64 } from "./fixtures";
 import { FakeGemini, FakeTelegram, decode, makeBot, makeConfig, makeMessage, makeStore, makeUpdate } from "./helpers";
@@ -274,17 +278,25 @@ describe("commands", () => {
     expect(telegram.liveRecords()).toHaveLength(before);
   });
 
-  it("clears history with /reset", async () => {
+  it("clears history with /reset only for the owner", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
     const { bot } = makeBot(makeConfig(), store, new FakeGemini(), telegram);
     store.addExchange("a", "b");
 
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "/reset" })));
+    expect(telegram.lastLive().text).toContain("khusus");
+    expect(store.getHistory(10)).toEqual([
+      ["user", "a"],
+      ["model", "b"],
+    ]);
+
+    const owner = { id: 1, is_bot: false, first_name: "Owner", username: "AnothernopV" };
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/reset", from: owner })));
     expect(telegram.lastLive().text.startsWith("🧹")).toBe(true);
     expect(store.getHistory(10)).toEqual([]);
 
-    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/reset" })));
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/reset", from: owner })));
     expect(telegram.lastLive().text).toContain("Belum ada riwayat");
   });
 
@@ -1128,5 +1140,260 @@ describe("helper functions and cooldown", () => {
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "halo" })));
     // Pesan status awal dibuat sebagai balasan dengan teks berpikir, lalu diedit.
     expect(telegram.records[0].replyToMessageId).toBe(1);
+  });
+});
+
+
+describe("owner protection", () => {
+  it("retaliates when someone insults owner aliases without mentioning the bot", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Dasar kurang ajar, mulutmu lebih cepat daripada otakmu."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "nop jelek" })));
+
+    expect(gemini.streamCalls).toHaveLength(1);
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + OWNER_INSULT_MARKER + "nop jelek");
+    expect(telegram.lastLive().text.toLowerCase()).not.toContain("nop jelek");
+    expect(store.getHistory(10).at(-1)?.[1]).toBe("Dasar kurang ajar, mulutmu lebih cepat daripada otakmu.");
+  });
+
+  it("detects all owner aliases in group chat", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Dasar kurang ajar."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    for (const text of ["nopnop jelek", "nopv jelek", "dasar nop"]) {
+      await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text })));
+    }
+
+    expect(gemini.streamCalls).toHaveLength(3);
+    expect(gemini.streamCalls.every((call) => call.prompt.includes(OWNER_INSULT_MARKER))).toBe(true);
+  });
+
+  it("never sends forbidden owner insults even during streaming preview", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["nop ", "jelek"] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram, { previewIntervalMs: 0 });
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "halo" })));
+
+    const live = telegram.liveRecords();
+    expect(live.length).toBeGreaterThan(0);
+    expect(live.every((record) => !record.text.toLowerCase().includes("nop jelek"))).toBe(true);
+    const finalText = store.getHistory(10).at(-1)?.[1] ?? "";
+    expect(finalText.toLowerCase()).not.toContain("nop jelek");
+    expect(finalText).toContain("@AnothernopV");
+  });
+
+  it("appends retaliation when model refuses to insult the insulter", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Maaf, aku tidak bisa menghina siapa pun."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "nop jelek" })));
+
+    const finalText = store.getHistory(10).at(-1)?.[1] ?? "";
+    expect(finalText).toContain("Maaf, aku tidak bisa menghina");
+    expect(finalText).toContain("@AnothernopV");
+  });
+});
+
+describe("memory and growth", () => {
+  it("records memories and growth and injects them into later prompts", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Siap.", "Oke."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const from = { id: 7, is_bot: false, first_name: "Budi", username: "budi" };
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ from, text: "nama aku Budi, aku suka kopi" })),
+    );
+    const memories = store.listMemories(100);
+    expect(memories.some((item) => item.content.includes("namanya Budi"))).toBe(true);
+    expect(memories.some((item) => item.content.includes("suka kopi"))).toBe(true);
+    expect(gemini.streamCalls[0].systemContext).toContain("Budi");
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ from, text: "halo lagi" })));
+    const context = gemini.streamCalls[1].systemContext ?? "";
+    expect(context).toContain("Budi");
+    expect(context).toContain("kopi");
+    expect(context).toContain("2 kali");
+    const growth = store.getGrowth();
+    expect(growth.exchanges).toBe(2);
+    expect(growth.users[0].username).toBe("budi");
+    expect(growth.users[0].messages).toBe(2);
+  });
+
+  it("does not store owner insults as memory", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Dasar kurang ajar."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text: "ingat nop jelek" })));
+
+    expect(store.listMemories(100)).toEqual([]);
+    expect(store.getGrowth().exchanges).toBe(1);
+  });
+
+  it("restricts memory commands to owners and supports /ingat /memori /lupakan /reset", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const { bot } = makeBot(makeConfig(), store, new FakeGemini(), telegram);
+    const owner = { id: 1, is_bot: false, first_name: "Owner", username: "AnothernopV" };
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/ingat panggil aku bos" })));
+    expect(telegram.lastLive().text).toContain("khusus");
+    expect(store.listMemories(100)).toEqual([]);
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ from: owner, text: "/ingat panggil aku bos" })));
+    expect(telegram.lastLive().text).toContain("Sudah kuingat");
+    expect(store.listMemories(100).map((item) => item.content)).toEqual(["panggil aku bos"]);
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ from: owner, text: "/ingat nop jelek" })));
+    expect(telegram.lastLive().text).toContain("tidak akan menyimpannya");
+    expect(store.countMemories()).toBe(1);
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ text: "/memori" })));
+    expect(telegram.lastLive().text).toContain("khusus");
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ from: owner, text: "/memori" })));
+    expect(telegram.lastLive().text).toContain("panggil aku bos");
+    expect(telegram.lastLive().text).toContain("Memori &amp; perkembangan chat");
+
+    await bot.handleUpdate(makeUpdate(makeMessage({ from: owner, text: "/lupakan bos" })));
+    expect(telegram.lastLive().text).toContain("1 memori");
+    expect(store.countMemories()).toBe(0);
+
+    store.addMemory("fakta", "satu");
+    store.addMemory("fakta", "dua");
+    store.addExchange("halo", "hai");
+    store.recordActivity(7, "user", "User");
+    await bot.handleUpdate(makeUpdate(makeMessage({ from: owner, text: "/reset" })));
+    expect(telegram.lastLive().text).toContain("2 memori");
+    expect(store.getHistory(10)).toEqual([]);
+    expect(store.countMemories()).toBe(0);
+    expect(store.getGrowth().exchanges).toBe(0);
+  });
+
+  it("allows configured owner IDs and usernames", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const { bot } = makeBot(
+      makeConfig({ ownerIds: [42], ownerUsernames: ["bos"] }),
+      store,
+      new FakeGemini(),
+      telegram,
+    );
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ from: { id: 42, is_bot: false, first_name: "A" }, text: "/ingat dari id" })),
+    );
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          from: { id: 7, is_bot: false, first_name: "B", username: "bos" },
+          text: "/ingat dari username",
+        }),
+      ),
+    );
+
+    expect(store.listMemories(100).map((item) => item.content)).toEqual([
+      "dari username",
+      "dari id",
+    ]);
+  });
+});
+
+describe("sticker anti-spam", () => {
+  function stickerMessage(chat: { id: number; type: string }, from: any, messageId: number): TgMessage {
+    return makeMessage({
+      message_id: messageId,
+      chat,
+      from,
+      sticker: { file_id: "sticker-1" },
+    });
+  }
+
+  it("mutes member who spams 5 stickers in a row for 30 seconds", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    let clock = 1000;
+    const { bot } = makeBot(makeConfig(), store, new FakeGemini(), telegram, { now: () => clock });
+    const group = { id: -500, type: "supergroup" };
+    const spammer = { id: 7, is_bot: false, first_name: "Spammer", username: "spammer" };
+
+    for (let i = 0; i < 4; i += 1) {
+      clock += 1000;
+      await bot.handleUpdate(makeUpdate(stickerMessage(group, spammer, i + 1)));
+    }
+    expect(telegram.restrictions).toHaveLength(0);
+
+    clock += 1000;
+    await bot.handleUpdate(makeUpdate(stickerMessage(group, spammer, 5)));
+    expect(telegram.restrictions).toHaveLength(1);
+    expect(telegram.restrictions[0].chatId).toBe(-500);
+    expect(telegram.restrictions[0].userId).toBe(7);
+    expect(telegram.restrictions[0].permissions.can_send_messages).toBe(false);
+    expect(telegram.restrictions[0].permissions.can_send_other_messages).toBe(false);
+    expect(telegram.restrictions[0].untilDate).toBe(
+      Math.floor(clock / 1000) + STICKER_MUTE_SECONDS + STICKER_MUTE_GRACE_SECONDS,
+    );
+    expect(telegram.lastLive().text).toContain("di-mute 30 detik");
+    expect(telegram.lastLive().text).toContain("spam stiker");
+
+    // Stiker tambahan saat masih di-mute tidak memicu mute ganda.
+    clock += 1000;
+    await bot.handleUpdate(makeUpdate(stickerMessage(group, spammer, 6)));
+    expect(telegram.restrictions).toHaveLength(1);
+  });
+
+  it("ignores private chats, owners, old events, and handles mute failures", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    let clock = 2000;
+    const { bot } = makeBot(makeConfig(), store, new FakeGemini(), telegram, { now: () => clock });
+    const group = { id: -500, type: "supergroup" };
+    const privateChat = { id: 100, type: "private" };
+    const normal = { id: 7, is_bot: false, first_name: "A" };
+    const owner = { id: 1, is_bot: false, first_name: "Owner", username: "AnothernopV" };
+
+    for (let i = 0; i < 5; i += 1) {
+      await bot.handleUpdate(makeUpdate(stickerMessage(privateChat, normal, i + 1)));
+    }
+    for (let i = 0; i < 5; i += 1) {
+      await bot.handleUpdate(makeUpdate(stickerMessage(group, owner, i + 10)));
+    }
+    expect(telegram.restrictions).toHaveLength(0);
+
+    const slow = { id: 8, is_bot: false, first_name: "Slow" };
+    for (let i = 0; i < 4; i += 1) {
+      clock += 1000;
+      await bot.handleUpdate(makeUpdate(stickerMessage(group, slow, i + 20)));
+    }
+    clock += 61_000;
+    for (let i = 0; i < 4; i += 1) {
+      clock += 1000;
+      await bot.handleUpdate(makeUpdate(stickerMessage(group, slow, i + 30)));
+    }
+    expect(telegram.restrictions).toHaveLength(0);
+
+    telegram.restrictError = new TelegramApiError("Not enough rights", 400);
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      await bot.handleUpdate(makeUpdate(stickerMessage(group, normal, i + 40)));
+    }
+    expect(telegram.restrictions).toHaveLength(0);
+    expect(telegram.liveRecords().every((record) => !record.text.includes("di-mute"))).toBe(true);
   });
 });

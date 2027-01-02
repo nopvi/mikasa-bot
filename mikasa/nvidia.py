@@ -198,12 +198,17 @@ class NvidiaService:
                 log.debug("Gagal menutup client %s: %s", self._provider.name, exc)
 
     # ------------------------------------------------------------------ config
-    def system_instruction(self, now: datetime | None = None) -> str:
+    def system_instruction(
+        self, now: datetime | None = None, system_context: str | None = None
+    ) -> str:
         now = now or datetime.now(ZoneInfo(self._config.timezone))
         base = (
             f"{self._config.system_prompt}\n\n"
             f"Konteks waktu saat ini: {now.strftime('%A, %d %B %Y, %H:%M')} ({self._config.timezone})."
         )
+        extra = (system_context or "").strip()
+        if extra:
+            base = f"{base}\n\n{extra}"
         return f"{base}\n\n{WEB_INSTRUCTION}" if self._config.enable_web_search else base
 
     async def _build_link_context(self, prompt: str) -> str:
@@ -237,8 +242,11 @@ class NvidiaService:
         prompt: str,
         attachments: Sequence[Attachment] | None,
         link_context: str,
+        system_context: str | None = None,
     ) -> list[dict[str, Any]]:
-        messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_instruction()}]
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self.system_instruction(system_context=system_context)}
+        ]
         for role, text in history:
             if not text or not text.strip():
                 continue
@@ -591,12 +599,15 @@ class NvidiaService:
         history: Sequence[tuple[str, str]],
         prompt: str,
         attachments: Sequence[Attachment] | None = None,
+        system_context: str | None = None,
     ) -> AsyncIterator[str]:
         """Stream potongan jawaban teks dari penyedia, dengan tool web bila aktif."""
         model = model or self._provider.default_model
         async with self._semaphore:
             link_context = await self._build_link_context(prompt)
-            messages = self._build_messages(history, prompt, attachments, link_context)
+            messages = self._build_messages(
+                history, prompt, attachments, link_context, system_context
+            )
 
             tool_call_count = 0
             emitted = False

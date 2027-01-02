@@ -47,6 +47,12 @@ export interface TelegramApi {
   getFile(fileId: string): Promise<{ fileId: string; fileSize?: number; filePath?: string }>;
   downloadFile(filePath: string): Promise<Uint8Array>;
   getChatMember(chatId: number, userId: number): Promise<{ status: string }>;
+  restrictChatMember(
+    chatId: number,
+    userId: number,
+    permissions: Record<string, boolean>,
+    untilDate: number,
+  ): Promise<void>;
 }
 
 export interface TelegramClientOptions {
@@ -204,5 +210,19 @@ export class TelegramClient implements TelegramApi {
   async getChatMember(chatId: number, userId: number): Promise<{ status: string }> {
     const result = (await this.callApi("getChatMember", { chat_id: chatId, user_id: userId })) as TgChatMember;
     return { status: String(result?.status ?? "left") };
+  }
+
+  async restrictChatMember(
+    chatId: number,
+    userId: number,
+    permissions: Record<string, boolean>,
+    untilDate: number,
+  ): Promise<void> {
+    await this.callApi("restrictChatMember", {
+      chat_id: chatId,
+      user_id: userId,
+      permissions,
+      until_date: untilDate,
+    });
   }
 }

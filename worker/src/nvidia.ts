@@ -191,9 +191,11 @@ export class NvidiaClient implements GeminiApi {
       };
   }
 
-  systemInstruction(now: Date = new Date()): string {
+  systemInstruction(now: Date = new Date(), systemContext = ""): string {
     const stamp = formatNow(this.config.timezone, now);
-    const base = `${this.config.systemPrompt}\n\nKonteks waktu saat ini: ${stamp} (${this.config.timezone}).`;
+    let base = `${this.config.systemPrompt}\n\nKonteks waktu saat ini: ${stamp} (${this.config.timezone}).`;
+    const extra = systemContext.trim();
+    if (extra) base = `${base}\n\n${extra}`;
     return this.config.enableWebSearch ? `${base}\n\n${WEB_INSTRUCTION}` : base;
   }
 
@@ -256,9 +258,10 @@ export class NvidiaClient implements GeminiApi {
     prompt: string,
     attachments: StreamReplyOptions["attachments"],
     linkContext: string,
+    systemContext?: string,
   ): ChatMessage[] {
     const messages: ChatMessage[] = [
-      { role: "system", content: this.systemInstruction() },
+      { role: "system", content: this.systemInstruction(new Date(), systemContext) },
     ];
     for (const [role, text] of history) {
       if (!text || !text.trim()) continue;
@@ -604,7 +607,13 @@ export class NvidiaClient implements GeminiApi {
   async *streamReply(options: StreamReplyOptions): AsyncGenerator<string, void, unknown> {
     const model = options.model || this.provider.defaultModel;
     const linkContext = await this.buildLinkContext(options.prompt);
-    const messages = this.buildMessages(options.history, options.prompt, options.attachments, linkContext);
+    const messages = this.buildMessages(
+      options.history,
+      options.prompt,
+      options.attachments,
+      linkContext,
+      options.systemContext,
+    );
 
     let toolCallCount = 0;
     let emitted = false;

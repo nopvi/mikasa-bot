@@ -38,6 +38,7 @@ export interface StreamReplyOptions {
   history: HistoryEntry[];
   prompt: string;
   attachments?: Attachment[];
+  systemContext?: string;
 }
 
 export interface GeminiApi {
@@ -77,7 +78,7 @@ export class GeminiClient implements GeminiApi {
   }
 
   // ------------------------------------------------------------------ config
-  systemInstruction(now: Date = new Date()): string {
+  systemInstruction(now: Date = new Date(), systemContext = ""): string {
     const parts = new Intl.DateTimeFormat("en-GB", {
       timeZone: this.config.timezone,
       weekday: "long",
@@ -90,10 +91,16 @@ export class GeminiClient implements GeminiApi {
     }).formatToParts(now);
     const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
     const stamp = `${pick("weekday")}, ${pick("day")} ${pick("month")} ${pick("year")}, ${pick("hour")}:${pick("minute")}`;
-    return `${this.config.systemPrompt}\n\nKonteks waktu saat ini: ${stamp} (${this.config.timezone}).`;
+    const base = `${this.config.systemPrompt}\n\nKonteks waktu saat ini: ${stamp} (${this.config.timezone}).`;
+    const extra = systemContext.trim();
+    return extra ? `${base}\n\n${extra}` : base;
   }
 
-  private buildChatBody(model: string, contents: unknown[]): Record<string, unknown> {
+  private buildChatBody(
+    model: string,
+    contents: unknown[],
+    systemContext?: string,
+  ): Record<string, unknown> {
     const generationConfig: Record<string, unknown> = {};
     if (this.config.maxOutputTokens) generationConfig.maxOutputTokens = this.config.maxOutputTokens;
     if (this.config.thinkingLevel) {
@@ -101,7 +108,7 @@ export class GeminiClient implements GeminiApi {
     }
     const body: Record<string, unknown> = {
       contents,
-      systemInstruction: { parts: [{ text: this.systemInstruction() }] },
+      systemInstruction: { parts: [{ text: this.systemInstruction(new Date(), systemContext) }] },
     };
     if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
     if (this.config.enableGoogleSearch && model !== this.config.imageModel) {
@@ -144,7 +151,11 @@ export class GeminiClient implements GeminiApi {
   // ------------------------------------------------------------------- chat
   async *streamReply(options: StreamReplyOptions): AsyncGenerator<string, void, unknown> {
     const { model, history, prompt, attachments } = options;
-    const body = this.buildChatBody(model, this.buildContents(history, prompt, attachments));
+    const body = this.buildChatBody(
+      model,
+      this.buildContents(history, prompt, attachments),
+      options.systemContext,
+    );
     const url = `${this.config.geminiApiBase}/v1beta/models/${modelPath(model)}:streamGenerateContent?alt=sse`;
     const { controller, timer } = this.timeoutController();
 

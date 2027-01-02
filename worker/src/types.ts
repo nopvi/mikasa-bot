@@ -61,6 +61,7 @@ export interface TgMessage {
   photo?: TgPhotoSize[];
   voice?: TgVoice;
   document?: TgDocument;
+  sticker?: { file_id: string; file_unique_id?: string; emoji?: string };
 }
 
 export interface TgUpdate {

@@ -66,6 +66,7 @@ describe("GeminiClient.streamReply", () => {
         ],
         prompt: "Apa kabar?",
         attachments: [{ data: "SU1H", mimeType: "image/jpeg" }],
+        systemContext: "MEMORI: @budi suka kopi",
       }),
     );
 
@@ -84,6 +85,7 @@ describe("GeminiClient.streamReply", () => {
     expect(systemText).toContain("Mikasa");
     expect(systemText).toContain("Asia/Jakarta");
     expect(systemText).toContain("Konteks waktu saat ini");
+    expect(systemText).toContain("MEMORI: @budi suka kopi");
     expect(body.tools).toBeUndefined();
     expect(body.generationConfig).toBeUndefined();
 

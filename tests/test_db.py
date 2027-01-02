@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from mikasa.db import MAX_STORED_MESSAGES_PER_CHAT, Database
+from mikasa.db import MAX_MEMORIES_PER_CHAT, MAX_STORED_MESSAGES_PER_CHAT, Database
 
 
 @pytest.fixture()
@@ -92,3 +92,59 @@ def test_double_close_is_safe(tmp_path):
     database.close()
     with pytest.raises(RuntimeError):
         database.get_history(1, 5)
+
+
+def test_record_activity_and_growth(db):
+    db.record_activity(1, 7, "budi", "Budi")
+    db.record_activity(1, 7, "budi_baru", "Budi Baru")
+    db.record_activity(1, 8, "", "Ani")
+    db.record_activity(2, 7, "budi", "Budi")
+
+    growth = db.get_growth(1)
+    assert growth["exchanges"] == 3
+    users = growth["users"]
+    assert users[0]["user_id"] == 7
+    assert users[0]["username"] == "budi_baru"
+    assert users[0]["display_name"] == "Budi Baru"
+    assert users[0]["messages"] == 2
+    assert growth["memories"] == []
+    assert db.get_growth(2)["exchanges"] == 1
+
+
+def test_memories_add_list_delete_and_prune(db):
+    assert db.add_memory(1, "fakta", "suka kopi", "@budi") is True
+    assert db.add_memory(1, "fakta", "suka kopi", "@budi") is False
+    db.add_memory(1, "preferensi", "suka teh", "@budi")
+    db.add_memory(2, "fakta", "suka kopi", "@ani")
+
+    assert db.count_memories(1) == 2
+    assert db.count_memories(2) == 1
+    memories = db.list_memories(1)
+    assert [item["content"] for item in memories] == ["suka teh", "suka kopi"]
+    assert memories[0]["kind"] == "preferensi"
+    assert memories[0]["source"] == "@budi"
+
+    assert db.delete_memories(1, "KOPI") == 1
+    assert [item["content"] for item in db.list_memories(1)] == ["suka teh"]
+    assert db.count_memories(2) == 1
+
+    for i in range(MAX_MEMORIES_PER_CHAT + 5):
+        db.add_memory(1, "fakta", f"catatan {i}")
+    assert db.count_memories(1) == MAX_MEMORIES_PER_CHAT
+    assert db.list_memories(1)[0]["content"] == f"catatan {MAX_MEMORIES_PER_CHAT + 4}"
+
+    assert db.delete_memories(1) == MAX_MEMORIES_PER_CHAT
+    assert db.count_memories(1) == 0
+
+
+def test_reset_chat_clears_history_memories_and_growth(db):
+    db.add_exchange(1, "halo", "hai")
+    db.add_memory(1, "fakta", "suka kopi")
+    db.record_activity(1, 7, "budi", "Budi")
+    db.add_exchange(2, "x", "y")
+
+    assert db.reset_chat(1) == (2, 1)
+    assert db.get_history(1, 10) == []
+    assert db.count_memories(1) == 0
+    assert db.get_growth(1) == {"exchanges": 0, "users": [], "memories": []}
+    assert db.get_history(2, 10) == [("user", "x"), ("model", "y")]

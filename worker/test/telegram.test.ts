@@ -68,6 +68,7 @@ describe("TelegramClient", () => {
     await client.sendChatAction(100, "typing");
     expect((await client.getMe()).username).toBe("mikasa_bot");
     expect((await client.getChatMember(-500, 7)).status).toBe("administrator");
+    await client.restrictChatMember(-500, 7, { can_send_messages: false }, 12345);
     const file = await client.getFile("f1");
     expect(file).toEqual({ fileId: "f1", fileSize: 8, filePath: "photos/file 1.jpg" });
 
@@ -80,6 +81,13 @@ describe("TelegramClient", () => {
     expect(JSON.parse(String(calls[2].init?.body))).toEqual({ chat_id: 100, action: "typing" });
     expect(calls[4].url).toBe(`https://tg.test/bot${TOKEN}/getChatMember`);
     expect(JSON.parse(String(calls[4].init?.body))).toEqual({ chat_id: -500, user_id: 7 });
+    expect(calls[5].url).toBe(`https://tg.test/bot${TOKEN}/restrictChatMember`);
+    expect(JSON.parse(String(calls[5].init?.body))).toEqual({
+      chat_id: -500,
+      user_id: 7,
+      permissions: { can_send_messages: false },
+      until_date: 12345,
+    });
   });
 
   it("uploads photos as multipart form data", async () => {

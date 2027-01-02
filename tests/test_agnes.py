@@ -133,3 +133,11 @@ async def test_stream_reply_reports_agnes_errors_with_its_name_and_env_key():
     assert excinfo.value.kind == "auth"
     assert "Agnes AI" in excinfo.value.user_message
     assert "AGNES_API_KEY" in excinfo.value.user_message
+
+
+async def test_system_instruction_includes_memory_context():
+    config = make_agnes_config()
+    async with make_client(lambda request: httpx.Response(500)) as client:
+        service = AgnesService(config, client)
+        instruction = service.system_instruction(system_context="MEMORI: @budi suka kopi")
+        assert "MEMORI: @budi suka kopi" in instruction

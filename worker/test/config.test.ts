@@ -83,6 +83,10 @@ describe("loadConfig", () => {
     expect(config.cooldownSeconds).toBe(1.5);
     expect(config.requestTimeoutSeconds).toBe(120);
     expect(config.maxMediaMb).toBe(15);
+    expect(config.ownerIds).toEqual([]);
+    expect(config.ownerUsernames).toEqual([]);
+    expect(config.enableMemory).toBe(true);
+    expect(config.maxMemoryItems).toBe(30);
     expect(config.telegramApiBase).toBe("https://api.telegram.org");
     expect(config.geminiApiBase).toBe("https://generativelanguage.googleapis.com");
   });
@@ -140,6 +144,10 @@ describe("loadConfig", () => {
         COOLDOWN_SECONDS: "0",
         REQUEST_TIMEOUT_SECONDS: "45",
         MAX_MEDIA_MB: "8",
+        OWNER_IDS: "42, 43,42",
+        OWNER_USERNAMES: "@bos, @Bos, admin",
+        ENABLE_MEMORY: "false",
+        MAX_MEMORY_ITEMS: "50",
         TELEGRAM_API_BASE: "https://telegram.example/",
         GEMINI_API_BASE: "https://gemini.example/",
       }),
@@ -170,6 +178,10 @@ describe("loadConfig", () => {
     expect(config.cooldownSeconds).toBe(0);
     expect(config.requestTimeoutSeconds).toBe(45);
     expect(config.maxMediaMb).toBe(8);
+    expect(config.ownerIds).toEqual([42, 43]);
+    expect(config.ownerUsernames).toEqual(["bos", "admin"]);
+    expect(config.enableMemory).toBe(false);
+    expect(config.maxMemoryItems).toBe(50);
     expect(config.telegramApiBase).toBe("https://telegram.example");
     expect(config.geminiApiBase).toBe("https://gemini.example");
   });
@@ -190,6 +202,10 @@ describe("loadConfig", () => {
     ["FIRST_RESPONSE_TIMEOUT_SECONDS", "1", "minimal 5"],
     ["AGNES_ENABLE_THINKING", "mungkin", "true/false"],
     ["ENABLE_WEB_SEARCH", "mungkin", "true/false"],
+    ["OWNER_IDS", "abc", "OWNER_IDS"],
+    ["ENABLE_MEMORY", "mungkin", "true/false"],
+    ["MAX_MEMORY_ITEMS", "1", "minimal 5"],
+    ["MAX_MEMORY_ITEMS", "500", "maksimal 100"],
   ])("rejects invalid %s=%s", (key, value, fragment) => {
     try {
       loadConfig(baseEnv({ [key]: value }));

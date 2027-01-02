@@ -9,3 +9,9 @@ TELEGRAM_API_BASE=https://api.telegram.org
 GEMINI_API_BASE=https://generativelanguage.googleapis.com
 NVIDIA_API_BASE=https://integrate.api.nvidia.com
 AGNES_API_BASE=https://apihub.agnes-ai.com
+
+# Opsional: owner tambahan (selain @AnothernopV) & memori jangka panjang.
+# OWNER_IDS=123456789,987654321
+# OWNER_USERNAMES=nama_owner_lain
+ENABLE_MEMORY=true
+MAX_MEMORY_ITEMS=30
