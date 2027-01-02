@@ -88,7 +88,7 @@ def is_random_text(text: str | None) -> bool:
             return False
         if total >= 8 and symbol_ratio >= 0.25:
             return True
-        if digits and (len(digits) >= 16 or (len(set(digits)) == 1 and len(digits) >= 8)):
+        if digits and (len(digits) > 12 or (len(set(digits)) == 1 and len(digits) >= 8)):
             return True
         return False
 

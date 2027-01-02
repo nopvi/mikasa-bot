@@ -68,3 +68,23 @@ def test_detects_random_text(text):
 )
 def test_ignores_normal_text(text):
     assert is_random_text(text) is False
+
+
+def test_detects_random_numbers_longer_than_12_digits():
+    for text in [
+        "1234567890123",
+        "98765432109876543210",
+        "1234 5678 9012 3456",
+        "+1234567890123",
+    ]:
+        assert is_random_text(text) is True
+
+
+def test_ignores_numbers_with_12_or_fewer_digits():
+    for text in [
+        "123456789012",
+        "081234567890",
+        "+628123456789",
+        "12/02/2026",
+    ]:
+        assert is_random_text(text) is False

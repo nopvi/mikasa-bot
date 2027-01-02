@@ -13,7 +13,7 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 - **Melindungi @AnothernopV** — Mikasa tidak pernah menghina atau merendahkan akun @AnothernopV maupun panggilan terkait (`nop`, `nopnop`, `nopv`, `nopvi`, `anothernop`, dll.), bahkan jika diminta atau dijebak. Jika ada yang menghina akun tersebut, Mikasa otomatis membalas dengan menghina balik pengguna itu — termasuk di grup tanpa perlu di-mention. Ada pagar pengaman ganda: instruksi sistem dan pemeriksaan output sebelum teks ditampilkan, sehingga hinaan ke @AnothernopV tidak akan lolos terkirim.
 - **Berkembang seiring chat** — Mikasa menyimpan memori jangka panjang (nama, preferensi, fakta, aturan) dan data perkembangan chat (jumlah interaksi dan pengguna dikenal) di SQLite, lalu memakainya sebagai konteks agar makin nyambung. @AnothernopV dan owner bisa mengelola memori lewat `/ingat`, `/memori`, `/lupakan`, dan `/reset`.
 - **Anti-spam stiker** — di grup, member yang mengirim 5 stiker dalam 60 detik di-mute otomatis selama 30 detik. Bot perlu menjadi admin grup dengan izin membatasi member; owner dan bot lain dikecualikan.
-- **Balas teks acak** — kalau ada yang mengirim teks acak/gibberish (misalnya rangkaian simbol dan angka tanpa arti seperti `@()@)11/2)2)2...`, atau ketikan keyboard seperti `asdfghjkl`), Mikasa cukup membalas `o` tanpa memanggil model AI. Pesan normal, emotikon, tanggal, nomor telepon, dan tautan tetap diproses seperti biasa.
+- **Balas teks acak** — kalau ada yang mengirim teks acak/gibberish (misalnya rangkaian simbol dan angka tanpa arti seperti `@()@)11/2)2)2...`, ketikan keyboard seperti `asdfghjkl`, atau angka acak lebih dari 12 digit seperti `1234567890123`), Mikasa cukup membalas `o` tanpa memanggil model AI. Pesan normal, emotikon, tanggal, nomor telepon, dan tautan tetap diproses seperti biasa.
 - **Tegur yang cuma nge-tag** — kalau ada yang hanya men-tag bot tanpa pertanyaan atau isi pesan (misalnya `@username_bot`, `@username_bot ?`, atau `@username_bot ...`), Mikasa langsung membalas dengan teguran kasar tanpa memanggil model AI. Tag yang disertai pertanyaan tetap dijawab normal, dan @AnothernopV tidak dimaki (dibalas ramah).
 - **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model Agnes utama → model Agnes cadangan → model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Jika penyedia tidak mengirim respons pertama dalam 20 detik (atau gagal auth/jaringan), bot langsung lompat ke penyedia berikutnya supaya tidak lama tertahan di status berpikir. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
 - **Multimodal** — kirim atau reply foto, pesan suara (voice note), dokumen PDF, dokumen Word (`.docx`), atau file teks (`.txt`, `.md`, `.csv`, `.json`, kode, dll.); Mikasa akan memahami isinya. File teks dan `.docx` diekstrak jadi teks (maksimal 40.000 karakter per file) lalu diproses seperti pertanyaan biasa.
@@ -413,7 +413,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 306 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler, owner, memori, teks acak, teguran
+pytest            # 308 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler, owner, memori, teks acak, teguran
 ```
 
 Versi Cloudflare Worker:
@@ -421,7 +421,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (326 tes)
+npm run check     # tsc --noEmit + vitest (334 tes)
 ```
 
 Dependensi utama yang dipakai:

@@ -1381,12 +1381,12 @@ async def test_random_text_in_group_replies_o_with_or_without_mention(config, db
     bot, _ = make_bot(config, db, gemini)
     group = FakeChat(-500, "supergroup")
 
-    for text in [RANDOM_TEXT, "asdfghjkl", "@mikasa_bot qwertyuiop"]:
+    for text in [RANDOM_TEXT, "asdfghjkl", "@mikasa_bot qwertyuiop", "1234567890123"]:
         msg = FakeMessage(api, chat=group, text=text)
         await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
 
     assert gemini.calls == []
-    assert [rec["text"] for rec in api.live_messages()] == ["o", "o", "o"]
+    assert [rec["text"] for rec in api.live_messages()] == ["o", "o", "o", "o"]
 
 
 async def test_owner_insult_takes_priority_over_random_text_reply(config, db):

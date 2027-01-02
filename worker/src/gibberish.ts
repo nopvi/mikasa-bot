@@ -81,7 +81,7 @@ export function isRandomText(text: string | null | undefined): boolean {
     // Emotikon/punctuation berulang seperti "=))))))" bukan teks acak.
     if (new Set(chars).size <= 2 && !digits.length) return false;
     if (total >= 8 && symbolRatio >= 0.25) return true;
-    if (digits.length && (digits.length >= 16 || (new Set(digits).size === 1 && digits.length >= 8))) {
+    if (digits.length && (digits.length > 12 || (new Set(digits).size === 1 && digits.length >= 8))) {
       return true;
     }
     return false;

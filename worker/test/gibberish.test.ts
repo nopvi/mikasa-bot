@@ -60,3 +60,22 @@ describe("isRandomText", () => {
     expect(isRandomText(text)).toBe(false);
   });
 });
+
+
+describe("random numbers longer than 12 digits", () => {
+  it.each([
+    "1234567890123",
+    "98765432109876543210",
+    "1234 5678 9012 3456",
+    "+1234567890123",
+  ])("detects: %s", (text) => {
+    expect(isRandomText(text)).toBe(true);
+  });
+
+  it.each(["123456789012", "081234567890", "+628123456789", "12/02/2026"])(
+    "ignores 12 or fewer digits: %s",
+    (text) => {
+      expect(isRandomText(text)).toBe(false);
+    },
+  );
+});

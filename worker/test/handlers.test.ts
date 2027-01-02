@@ -1425,12 +1425,12 @@ describe("random text reply", () => {
     const { bot } = makeBot(makeConfig(), store, gemini, telegram);
     const group = { id: -500, type: "supergroup" };
 
-    for (const text of [randomText, "asdfghjkl", "@mikasa_bot qwertyuiop"]) {
+    for (const text of [randomText, "asdfghjkl", "@mikasa_bot qwertyuiop", "1234567890123"]) {
       await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text })));
     }
 
     expect(gemini.streamCalls).toHaveLength(0);
-    expect(telegram.liveRecords().map((record) => record.text)).toEqual(["o", "o", "o"]);
+    expect(telegram.liveRecords().map((record) => record.text)).toEqual(["o", "o", "o", "o"]);
   });
 
   it("keeps owner-insult defense priority over 'o'", async () => {
