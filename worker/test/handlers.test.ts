@@ -13,6 +13,7 @@ import {
   UserError,
   parseCommand,
 } from "../src/handlers";
+import { TAG_ONLY_SCOLD_POOL } from "../src/scold";
 import { TelegramApiError } from "../src/telegram";
 import { base64ToBytes } from "../src/util";
 import { SAMPLE_DOCX_BASE64 } from "./fixtures";
@@ -573,7 +574,7 @@ describe("text and media", () => {
     expect(gemini.streamCalls).toHaveLength(2);
   });
 
-  it("ignores other bots and handles empty mentions", async () => {
+  it("ignores other bots and scolds empty mentions", async () => {
     const { store } = makeStore();
     const telegram = new FakeTelegram();
     const gemini = new FakeGemini({ chunks: ["Hai!"] });
@@ -591,7 +592,7 @@ describe("text and media", () => {
 
     await bot.handleUpdate(makeUpdate(makeMessage({ text: "@mikasa_bot" })));
     expect(gemini.streamCalls).toHaveLength(0);
-    expect(telegram.lastLive().text).toContain("ada yang bisa Mikasa bantu");
+    expect(telegram.lastLive().text).not.toBe("Iya, ada yang bisa Mikasa bantu? 😊");
   });
 
   it("handles messages from anonymous group admins", async () => {
@@ -1443,5 +1444,62 @@ describe("random text reply", () => {
 
     expect(gemini.streamCalls).toHaveLength(1);
     expect(telegram.lastLive().text).not.toBe("o");
+  });
+});
+
+
+describe("tag-only mention scold", () => {
+  it("scolds tag-only mentions without calling the model", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Seharusnya tidak dipakai."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    for (const text of ["@mikasa_bot", "@mikasa_bot ?", "@mikasa_bot ..."]) {
+      await bot.handleUpdate(makeUpdate(makeMessage({ chat: group, text })));
+      expect(TAG_ONLY_SCOLD_POOL).toContain(telegram.lastLive().text);
+    }
+
+    expect(gemini.streamCalls).toHaveLength(0);
+    expect(store.getHistory(10)).toEqual([]);
+  });
+
+  it("does not scold the owner", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Seharusnya tidak dipakai."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(
+      makeUpdate(
+        makeMessage({
+          chat: group,
+          text: "@mikasa_bot",
+          from: { id: 7, is_bot: false, first_name: "A", username: "anothernopv" },
+        }),
+      ),
+    );
+
+    const text = telegram.lastLive().text;
+    expect(gemini.streamCalls).toHaveLength(0);
+    expect(TAG_ONLY_SCOLD_POOL).not.toContain(text);
+    expect(text.toLowerCase()).toContain("sayang");
+  });
+
+  it("still calls the model when the mention includes a question", async () => {
+    const { store } = makeStore();
+    const telegram = new FakeTelegram();
+    const gemini = new FakeGemini({ chunks: ["Baik."] });
+    const { bot } = makeBot(makeConfig(), store, gemini, telegram);
+    const group = { id: -500, type: "supergroup" };
+
+    await bot.handleUpdate(
+      makeUpdate(makeMessage({ chat: group, text: "@mikasa_bot apa kabar?" })),
+    );
+
+    expect(gemini.streamCalls).toHaveLength(1);
+    expect(gemini.streamCalls[0].prompt).toBe(OTHER_SENDER_MARKER + "apa kabar?");
   });
 });

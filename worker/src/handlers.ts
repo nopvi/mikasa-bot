@@ -26,6 +26,7 @@ import {
   isOwnerUsername,
   ownerDefenseText,
 } from "./owner";
+import { tagOnlyScold } from "./scold";
 import type { ChatStore } from "./store";
 import type { TelegramApi } from "./telegram";
 import { TelegramApiError } from "./telegram";
@@ -363,6 +364,13 @@ export class MikasaBot {
       `tanggapi poin lawan dengan argumen baru; taati perintah atau permintaan @${OWNER_USERNAME} ` +
       `dengan natural, langsung berubah sikap bila disuruh, jangan selalu membuka dengan "Baik sayang"] ${prompt}`
     );
+  }
+
+  private isTagOnlyMention(message: TgMessage, prompt: string): boolean {
+    // Apakah pengirim cuma men-tag bot tanpa pertanyaan/isi pesan.
+    if (this.isOwnerSender(message)) return false;
+    if (!this.isMentioned(message) && !this.isReplyToBot(message)) return false;
+    return !/[\p{L}\p{N}]/u.test(prompt);
   }
 
   shouldRespond(message: TgMessage): boolean {
@@ -988,8 +996,16 @@ export class MikasaBot {
       await this.respondWithMedia(message, replied, prompt);
       return;
     }
+    if (this.isTagOnlyMention(message, prompt)) {
+      await this.sendReply(message, tagOnlyScold(message.message_id ?? 0));
+      return;
+    }
     if (!prompt) {
-      await this.sendReply(message, "Iya, ada yang bisa Mikasa bantu? 😊");
+      if (this.isOwnerSender(message)) {
+        await this.sendReply(message, "Iya sayang, ada yang bisa Mikasa bantu? 😊");
+      } else {
+        await this.sendReply(message, "Iya, ada yang bisa Mikasa bantu? 😊");
+      }
       return;
     }
     if (!(await this.checkCooldown(message))) return;

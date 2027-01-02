@@ -45,6 +45,7 @@ from .owner import (
     owner_defense_text,
 )
 from .router import ModelRouter
+from .scold import tag_only_scold
 
 log = logging.getLogger(__name__)
 
@@ -319,6 +320,14 @@ class MikasaBot:
         if is_owner_insult(prompt) or is_owner_insult(message.text or message.caption or ""):
             marker += OWNER_INSULT_MARKER
         return f"{marker}{prompt}"
+
+    def _is_tag_only_mention(self, message: Message, prompt: str) -> bool:
+        """Apakah pengirim cuma men-tag bot tanpa pertanyaan/isi pesan."""
+        if self._is_owner_sender(message):
+            return False
+        if not (self._is_mentioned(message) or self._is_reply_to_bot(message)):
+            return False
+        return not any(char.isalnum() for char in prompt)
 
     def _should_respond(self, message: Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:
@@ -867,8 +876,18 @@ class MikasaBot:
         if replied is not None and self._has_supported_media(replied):
             await self._respond_with_media(message, replied, context, prompt)
             return
+        if self._is_tag_only_mention(message, prompt):
+            seed = getattr(message, "message_id", 0) or 0
+            await message.reply_text(
+                tag_only_scold(int(seed) if isinstance(seed, int) else 0),
+                do_quote=True,
+            )
+            return
         if not prompt:
-            await message.reply_text("Iya, ada yang bisa Mikasa bantu? 😊", do_quote=True)
+            if self._is_owner_sender(message):
+                await message.reply_text("Iya sayang, ada yang bisa Mikasa bantu? 😊", do_quote=True)
+            else:
+                await message.reply_text("Iya, ada yang bisa Mikasa bantu? 😊", do_quote=True)
             return
         if not await self._check_cooldown(message):
             return

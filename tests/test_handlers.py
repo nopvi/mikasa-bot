@@ -22,6 +22,7 @@ from mikasa.gemini import (
     GeminiRateLimitError,
     ImageResult,
 )
+from mikasa.scold import TAG_ONLY_SCOLD_POOL
 from mikasa.handlers import (
     OTHER_SENDER_MARKER,
     OWNER_INSULT_MARKER,
@@ -632,7 +633,7 @@ async def test_on_text_group_responds_when_owner_is_tagged(config, db):
     assert len(gemini.calls) == 2
 
 
-async def test_on_text_ignores_other_bots_and_empty_mention(config, db):
+async def test_on_text_ignores_other_bots_and_scolds_empty_mention(config, db):
     api = FakeAPI()
     gemini = FakeGemini(chunks=["Hai!"])
     bot, _ = make_bot(config, db, gemini)
@@ -644,7 +645,8 @@ async def test_on_text_ignores_other_bots_and_empty_mention(config, db):
     only_mention = FakeMessage(api, text="@mikasa_bot")
     await bot.on_text(SimpleNamespace(effective_message=only_mention), make_context(api))  # type: ignore[arg-type]
     assert gemini.calls == []
-    assert "ada yang bisa Mikasa bantu" in api.live_messages()[-1]["text"]
+    assert api.live_messages()[-1]["text"] != "Iya, ada yang bisa Mikasa bantu? 😊"
+    assert api.live_messages()[-1]["replies_to"] == only_mention.message_id
 
 
 async def test_on_text_reply_to_photo_reads_attachment(config, db):
@@ -1398,3 +1400,47 @@ async def test_owner_insult_takes_priority_over_random_text_reply(config, db):
 
     assert len(gemini.calls) == 1
     assert api.live_messages()[-1]["text"] != "o"
+
+
+async def test_tag_only_mention_scolds_without_ai(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Seharusnya tidak dipakai."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+
+    for text in ["@mikasa_bot", "@mikasa_bot ?", "@mikasa_bot ..."]:
+        msg = FakeMessage(api, chat=group, text=text)
+        await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+        assert api.live_messages()[-1]["text"] in TAG_ONLY_SCOLD_POOL
+        assert api.live_messages()[-1]["replies_to"] == msg.message_id
+
+    assert gemini.calls == []
+    assert db.get_history(-500, 10) == []
+
+
+async def test_tag_only_mention_owner_is_not_scolded(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Seharusnya tidak dipakai."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+    owner = FakeMessage(api, chat=group, text="@mikasa_bot", username="anothernopv")
+
+    await bot.on_text(SimpleNamespace(effective_message=owner), make_context(api))  # type: ignore[arg-type]
+
+    text = api.live_messages()[-1]["text"]
+    assert gemini.calls == []
+    assert text not in TAG_ONLY_SCOLD_POOL
+    assert "sayang" in text.lower()
+
+
+async def test_mention_with_question_still_uses_ai(config, db):
+    api = FakeAPI()
+    gemini = FakeGemini(chunks=["Baik."])
+    bot, _ = make_bot(config, db, gemini)
+    group = FakeChat(-500, "supergroup")
+    msg = FakeMessage(api, chat=group, text="@mikasa_bot apa kabar?")
+
+    await bot.on_text(SimpleNamespace(effective_message=msg), make_context(api))  # type: ignore[arg-type]
+
+    assert len(gemini.calls) == 1
+    assert gemini.calls[0]["prompt"] == OTHER_SENDER_MARKER + "apa kabar?"

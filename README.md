@@ -14,6 +14,7 @@ Ada dua versi bot di repo ini dengan perilaku yang sama:
 - **Berkembang seiring chat** — Mikasa menyimpan memori jangka panjang (nama, preferensi, fakta, aturan) dan data perkembangan chat (jumlah interaksi dan pengguna dikenal) di SQLite, lalu memakainya sebagai konteks agar makin nyambung. @AnothernopV dan owner bisa mengelola memori lewat `/ingat`, `/memori`, `/lupakan`, dan `/reset`.
 - **Anti-spam stiker** — di grup, member yang mengirim 5 stiker dalam 60 detik di-mute otomatis selama 30 detik. Bot perlu menjadi admin grup dengan izin membatasi member; owner dan bot lain dikecualikan.
 - **Balas teks acak** — kalau ada yang mengirim teks acak/gibberish (misalnya rangkaian simbol dan angka tanpa arti seperti `@()@)11/2)2)2...`, atau ketikan keyboard seperti `asdfghjkl`), Mikasa cukup membalas `o` tanpa memanggil model AI. Pesan normal, emotikon, tanggal, nomor telepon, dan tautan tetap diproses seperti biasa.
+- **Tegur yang cuma nge-tag** — kalau ada yang hanya men-tag bot tanpa pertanyaan atau isi pesan (misalnya `@username_bot`, `@username_bot ?`, atau `@username_bot ...`), Mikasa langsung membalas dengan teguran kasar tanpa memanggil model AI. Tag yang disertai pertanyaan tetap dijawab normal, dan @AnothernopV tidak dimaki (dibalas ramah).
 - **Pindah model otomatis** — tanpa perintah `/model`: bot mencoba model Agnes utama → model Agnes cadangan → model NVIDIA utama → model NVIDIA cadangan → Gemini, dan hanya berpindah selama belum ada teks jawaban yang terkirim ke pengguna. Jika penyedia tidak mengirim respons pertama dalam 20 detik (atau gagal auth/jaringan), bot langsung lompat ke penyedia berikutnya supaya tidak lama tertahan di status berpikir. Lampiran audio/PDF dan `/gambar` langsung ditangani Gemini.
 - **Multimodal** — kirim atau reply foto, pesan suara (voice note), dokumen PDF, dokumen Word (`.docx`), atau file teks (`.txt`, `.md`, `.csv`, `.json`, kode, dll.); Mikasa akan memahami isinya. File teks dan `.docx` diekstrak jadi teks (maksimal 40.000 karakter per file) lalu diproses seperti pertanyaan biasa.
 - **Format rapi** — Markdown dari model (bold, italic, kode, blok kode berbahasa, link, kutipan, tabel) otomatis dikonversi ke HTML Telegram yang valid, dengan fallback teks biasa.
@@ -239,6 +240,7 @@ Kirim pesan apa saja. Kirim foto, voice note, PDF, dokumen Word (`.docx`), atau 
 - Atau **reply** pesan Mikasa dengan pertanyaan/perintah apa saja.
 - Men-tag `@AnothernopV` akan membuat Mikasa ikut nimbrung, dan siapa pun yang menghina @AnothernopV/aliasnya akan dibalas Mikasa tanpa perlu di-mention.
 - Teks acak/gibberish di grup (termasuk yang di-mention ke bot) dibalas singkat `o` tanpa memanggil AI.
+- Men-tag bot tanpa pertanyaan/isi pesan langsung dibalas teguran kasar tanpa memanggil AI; @AnothernopV dikecualikan.
 - Spam stiker (5 stiker dalam 60 detik) membuat pengirimnya di-mute 30 detik; jadikan Mikasa admin grup dengan izin *Restrict Members* agar fitur ini bekerja.
 - Pesan biasa yang tidak menyebut bot akan diabaikan. Mode privasi bawaan BotFather **tidak perlu** dimatikan.
 
@@ -366,6 +368,7 @@ mikasa-bot/
 │   ├── files.py               # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   ├── formatting.py          # Markdown → HTML Telegram + pemecah pesan
 │   ├── gibberish.py           # Deteksi teks acak → dibalas "o"
+│   ├── scold.py               # Teguran untuk yang cuma men-tag bot
 │   ├── gemini.py              # Pembungkus google-genai: streaming chat, gambar, error
 │   ├── nvidia.py              # Klien OpenAI-compatible: streaming SSE + tool loop web + gambar
 │   ├── agnes.py               # Klien Agnes AI (memakai ulang alur NvidiaService)
@@ -382,6 +385,7 @@ mikasa-bot/
 │   │   ├── files.ts           # Ekstraksi teks dari file teks & dokumen Word (.docx)
 │   │   ├── formatting.ts      # Markdown → HTML Telegram + pemecah pesan
 │   │   ├── gibberish.ts       # Deteksi teks acak → dibalas "o"
+│   │   ├── scold.ts           # Teguran untuk yang cuma men-tag bot
 │   │   ├── gemini.ts          # Klien Gemini REST: streaming SSE, gambar, error
 │   │   ├── nvidia.ts          # Klien OpenAI-compatible: streaming SSE + tool loop web
 │   │   ├── agnes.ts           # Klien Agnes AI (memakai ulang alur NvidiaClient)
@@ -409,7 +413,7 @@ Versi Python:
 ```bash
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest            # 301 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler, owner, memori, teks acak
+pytest            # 306 tes: formatting, konfigurasi, database, file, Gemini, Agnes, NVIDIA, web, router, handler, owner, memori, teks acak, teguran
 ```
 
 Versi Cloudflare Worker:
@@ -417,7 +421,7 @@ Versi Cloudflare Worker:
 ```bash
 cd worker
 npm install
-npm run check     # tsc --noEmit + vitest (321 tes)
+npm run check     # tsc --noEmit + vitest (326 tes)
 ```
 
 Dependensi utama yang dipakai:
